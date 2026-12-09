@@ -1,0 +1,21 @@
+# Dataset and training artifacts (re-create with the scripts in doodle/)
+data/
+checkpoints/
+build/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Node (dev-only test tooling)
+node_modules/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Local Claude Code settings
+.claude/

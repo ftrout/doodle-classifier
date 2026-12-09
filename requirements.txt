@@ -1,0 +1,7 @@
+# Python >= 3.11 (developed on 3.12)
+torch==2.15.0
+onnx==1.23.2
+onnxscript==0.7.2
+onnxruntime==1.32.0
+numpy==2.5.5
+matplotlib==3.11.2

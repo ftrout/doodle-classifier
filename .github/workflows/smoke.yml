@@ -1,0 +1,94 @@
+name: smoke
+
+# Fast end-to-end check: the committed model still passes the JS parity tests,
+# the Python unit tests pass, and the whole pipeline (download -> train ->
+# export -> parity -> JS tests) still runs on a tiny subset of the data.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the run for the older one. Runs for
+# pushes are grouped by commit, so none of those is ever cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SMOKE_DIR: build/smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The job runs third-party install code (pip, npm); keep the token out of .git/config.
+          persist-credentials: false
+
+      - name: Show the runner's processor
+        # Quantized inference takes different code paths on different x86 CPUs
+        # (with or without VNNI). Recording the CPU ties any failure to hardware.
+        run: |
+          grep -m 1 "model name" /proc/cpuinfo || true
+          echo "flags: $(grep -m 1 '^flags' /proc/cpuinfo | grep -o -w -E 'avx2|avx512f|avx512_vnni|avx_vnni' | sort -u | tr '\n' ' ')"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Python dependencies (CPU-only PyTorch)
+        # --no-deps: take only the torch wheel from the PyTorch index. Its own
+        # dependencies then come from PyPI with everything else; the copies the
+        # PyTorch index mirrors lag behind and miss security fixes.
+        # The version is read from requirements.txt so that it is written in one
+        # place; a second copy here would be missed when that file is updated,
+        # and the second command would then fetch the far larger default build.
+        run: |
+          pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "$(grep -m 1 '^torch==' requirements.txt)"
+          pip install -r requirements.txt
+
+      - name: Install Node test dependencies
+        run: npm ci
+
+      - name: JS tests (preprocessing parity, headline wording, guess steadying, page integrity) against the committed model
+        run: npm test
+
+      - name: Python unit tests (download and category handling, no network)
+        run: python -m unittest discover -s tests/py -v
+
+      - name: Download a tiny subset of Quick, Draw!
+        run: >
+          python -m doodle.download --per-class 1000 --other-per-category 40
+          --data-dir "$SMOKE_DIR/data"
+
+      - name: Train for one epoch
+        run: >
+          python -m doodle.train --per-class 1000 --epochs 1 --batch-size 64
+          --other-per-category 40 --other-per-epoch 3000
+          --data-dir "$SMOKE_DIR/data" --out "$SMOKE_DIR/model.pt"
+
+      - name: Export to ONNX, quantize and check ONNX/PyTorch parity
+        # A one-epoch model has many near-tied predictions, so the int8 agreement
+        # threshold is looser here than the 98% used for the real model. The
+        # fp32 check stays strict.
+        run: >
+          python -m doodle.export --checkpoint "$SMOKE_DIR/model.pt"
+          --data-dir "$SMOKE_DIR/data" --build-dir "$SMOKE_DIR/onnx" --out-dir "$SMOKE_DIR/model"
+          --int8-min-agreement 0.90 --int8-max-accuracy-drop 0.05
+
+      - name: JS preprocessing parity tests against the freshly exported model
+        run: npm test
+        env:
+          DOODLE_MODEL_DIR: build/smoke/model
+          DOODLE_MIN_STROKE_AGREEMENT: "0.85"

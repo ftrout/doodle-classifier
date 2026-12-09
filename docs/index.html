@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <title>Doodle Classifier — a neural net that guesses your drawing, in your browser</title>
+  <meta name="description" content="Draw a doodle and a small neural network running entirely in your browser guesses what it is, live.">
+  <meta name="theme-color" content="#f6f2ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17181c" media="(prefers-color-scheme: dark)">
+
+  <!-- Link previews -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Doodle Classifier">
+  <meta property="og:description" content="Draw a doodle and a small neural network running entirely in your browser guesses what it is, live.">
+  <meta property="og:url" content="https://ftrout.github.io/doodle-classifier/">
+  <meta property="og:image" content="https://ftrout.github.io/doodle-classifier/social.jpg">
+  <meta property="og:image:alt" content="A drawn cat recognized as “cat” by the Doodle Classifier demo">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+
+  <!-- The WebAssembly runtime is by far the largest download, so start it
+       before any script runs. ONNX Runtime Web is served from this site
+       (vendor/, copied by `npm run vendor`), so the page loads nothing from
+       any other host. `crossorigin` makes the preload match the runtime's own
+       fetch() of the file, so the browser uses it instead of downloading twice. -->
+  <link rel="preload" as="fetch" type="application/wasm" crossorigin
+        href="vendor/onnxruntime-web/ort-wasm-simd-threaded.wasm">
+  <link rel="modulepreload" href="vendor/onnxruntime-web/ort-wasm-simd-threaded.mjs">
+  <link rel="modulepreload" href="preprocess.js">
+  <link rel="modulepreload" href="phrasing.js">
+  <link rel="modulepreload" href="steady.js">
+
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <header class="intro">
+      <h1>Doodle Classifier</h1>
+      <p class="lede">Draw something from the list below. <span class="lede-more">A tiny neural network guesses what it is as you draw, entirely in your browser.</span></p>
+    </header>
+
+    <div class="headline">
+      <p id="guess" class="guess">Loading the model…</p>
+      <div id="loading" class="loading" role="progressbar" aria-label="Loading the model"></div>
+      <!-- Screen readers hear the guess once it has settled, not every frame. -->
+      <p id="announce" class="visually-hidden" role="status"></p>
+    </div>
+
+    <section class="stage" aria-label="Drawing area">
+      <div class="canvas-wrap">
+        <canvas id="pad" aria-label="Drawing canvas. Draw with a mouse, finger or pen."></canvas>
+        <p id="hint" class="hint">Draw here</p>
+      </div>
+      <div class="controls">
+        <div class="buttons">
+          <button id="undo" type="button" aria-disabled="true" title="Undo the last stroke (Ctrl+Z or ⌘Z)">Undo</button>
+          <button id="clear" type="button" aria-disabled="true">Clear</button>
+        </div>
+        <figure class="model-view" title="The 28×28 image the network receives">
+          <canvas id="preview" width="28" height="28" aria-hidden="true"></canvas>
+          <figcaption>What the model sees</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="results" aria-label="Predictions">
+      <ol id="bars" class="bars">
+        <!-- five rows are created by app.js -->
+      </ol>
+      <p id="status" class="status" role="status"></p>
+    </section>
+
+    <section class="vocab" aria-label="Things the model knows">
+      <h2 id="vocab-title">It knows 30 things</h2>
+      <ul id="labels" class="chips"></ul>
+    </section>
+
+    <footer class="about">
+      <p>
+        Trained on Google’s <a href="https://github.com/googlecreativelab/quickdraw-dataset">Quick, Draw! dataset</a>
+        (CC BY 4.0). The model is a 175k-parameter CNN run with
+        <a href="https://onnxruntime.ai/docs/tutorials/web/">ONNX Runtime Web</a>; your drawing never leaves this page.
+        <a href="https://github.com/ftrout/doodle-classifier">Source on GitHub</a>.
+        <a href="https://youtu.be/AOCCOJv2NfI">Video tutorial</a>.
+      </p>
+    </footer>
+  </main>
+
+  <script id="ort-runtime" src="vendor/onnxruntime-web/ort.wasm.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

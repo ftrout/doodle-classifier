@@ -1,0 +1,35 @@
+{
+  "drawings": 1500,
+  "model": {
+    "precision": "int8",
+    "size_bytes": 189896,
+    "temperature": 0.7,
+    "other_label": "something else"
+  },
+  "finished_drawings_top1_percent": {
+    "as drawn": 91.3,
+    "mirrored": 90.5,
+    "tilted 10°": 90.6,
+    "tilted 20°": 86.9,
+    "tilted 30°": 73.2,
+    "stretched 1.5× wide": 86.8,
+    "stretched 1.5× tall": 86.9
+  },
+  "finished_drawings_called_something_else_percent": 3.2,
+  "while_drawing": {
+    "steadied (the page)": {
+      "drawings_where_a_wrong_answer_was_stated_as_fact_percent": 3.9,
+      "headline_changes_per_drawing": 5.3,
+      "final_guess_right_percent": 91.3,
+      "final_guess_right_and_stated_as_fact_percent": 81.3,
+      "median_ms_from_last_stroke_to_final_headline": 836
+    },
+    "every frame as it comes": {
+      "drawings_where_a_wrong_answer_was_stated_as_fact_percent": 44.5,
+      "headline_changes_per_drawing": 12.1,
+      "final_guess_right_percent": 91.3,
+      "final_guess_right_and_stated_as_fact_percent": 81.3,
+      "median_ms_from_last_stroke_to_final_headline": 0
+    }
+  }
+}

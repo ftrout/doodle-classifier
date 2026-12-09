@@ -1,0 +1,7 @@
+.page { display: block; max-width: 760px; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.95rem; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.pass { color: #2e8b57; font-weight: 700; }
+td.fail { color: var(--accent); font-weight: 700; }
+#summary { font-size: 1.3rem; font-weight: 700; }
+code { font-size: 0.9em; }

@@ -1,0 +1,30 @@
+cat
+fish
+bird
+butterfly
+octopus
+snail
+tree
+flower
+mushroom
+sun
+moon
+star
+cloud
+lightning
+apple
+pizza
+ice cream
+car
+bicycle
+airplane
+sailboat
+house
+umbrella
+eyeglasses
+key
+scissors
+guitar
+light bulb
+envelope
+crown
