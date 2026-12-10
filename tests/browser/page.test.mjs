@@ -5,9 +5,10 @@
 //
 // The Node tests cover the arithmetic. These cover what only a browser can
 // show: that the pages load with a clean console under their
-// Content-Security-Policy, that a drawing made with the pointer is recognized,
-// that the page works without a network on a second visit, and what it does
-// when the model cannot be loaded.
+// Content-Security-Policy, that the model runs in a worker (and on the page
+// where it cannot), that a drawing made with the pointer is recognized, that
+// the page works without a network on a second visit, and what it does when
+// the model cannot be loaded.
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -15,9 +16,9 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import ort from 'onnxruntime-node';
 import { chromium } from 'playwright';
 
+import { createNet } from '../../docs/net.js';
 import { softmax, strokesToInput } from '../../docs/preprocess.js';
 import { serveDocs } from './server.mjs';
 
@@ -28,17 +29,14 @@ const fixture = JSON.parse(await readFile(path.join(root, 'docs', 'model', 'pari
 // A fixture drawing to draw on the page: one the model is sure of, and whose
 // answer changes most when its last stroke is taken away again (it is undone
 // below, and the page has to notice).
-const session = await ort.InferenceSession.create(path.join(root, 'docs', 'model', manifest.file));
-async function probabilities(strokes) {
-  const input = new ort.Tensor('float32', strokesToInput(strokes), [1, 1, 28, 28]);
-  const output = await session.run({ [session.inputNames[0]]: input });
-  return softmax(output[session.outputNames[0]].data, manifest.temperature);
-}
+const weights = await readFile(path.join(root, 'docs', 'model', manifest.file));
+const net = createNet(manifest, weights.buffer.slice(weights.byteOffset, weights.byteOffset + weights.byteLength));
+const probabilities = (strokes) => softmax(net.run(strokesToInput(strokes)), manifest.temperature);
 let drawing = null;
 for (const sample of fixture.samples) {
   if (sample.strokes.length < 2) continue;
-  const whole = (await probabilities(sample.strokes))[sample.label];
-  const withoutLast = (await probabilities(sample.strokes.slice(0, -1)))[sample.label];
+  const whole = probabilities(sample.strokes)[sample.label];
+  const withoutLast = probabilities(sample.strokes.slice(0, -1))[sample.label];
   if (whole >= 0.9 && (drawing === null || whole - withoutLast > drawing.drop))
     drawing = { ...sample, drop: whole - withoutLast };
 }
@@ -58,9 +56,13 @@ after(async () => {
   await server?.close();
 });
 
-/** A page whose console errors and failed requests are collected in `problems`. */
-async function open(address, contextOptions = {}) {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, ...contextOptions });
+/**
+ * A page whose console errors and failed requests are collected in `problems`.
+ * `prepare(context)` runs before the page is opened.
+ */
+async function open(address, prepare = () => {}) {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  await prepare(context);
   const page = await context.newPage();
   const problems = [];
   page.on('console', (message) => {
@@ -106,11 +108,18 @@ const settledOn = (page, name) =>
     { timeout: 10_000 },
   );
 
+/** Opens selftest.html, waits for it to finish and returns what it reported. */
+async function selftest(prepare) {
+  const opened = await open('selftest.html', prepare);
+  await opened.page.waitForFunction(() => window.__selftest, null, { timeout: 60_000 });
+  const { passed, results } = await opened.page.evaluate(() => window.__selftest);
+  assert.ok(passed, JSON.stringify(results, null, 2));
+  return { ...opened, checks: results.map(({ name }) => name).join('\n') };
+}
+
 test('selftest.html passes in the browser, with a clean console', async () => {
-  const { context, page, problems } = await open('selftest.html');
-  await page.waitForFunction(() => window.__selftest, null, { timeout: 60_000 });
-  const result = await page.evaluate(() => window.__selftest);
-  assert.ok(result.passed, JSON.stringify(result.results, null, 2));
+  const { context, problems, checks } = await selftest();
+  assert.match(checks, /in a worker/, 'the model ran in a worker');
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -159,14 +168,18 @@ test('a drawing made with the pointer is recognized, announced, and can be undon
     if (time < pauseEnds) assert.match(text, /…$/, `stated "${text}" ${Math.round(time)} ms after an undo`);
   }
 
-  // The runtime was downloaded once, by the preload that preload.js starts on a first visit.
-  const runtime = await page.evaluate(() =>
-    performance
-      .getEntriesByType('resource')
-      .filter((entry) => entry.name.endsWith('.wasm'))
-      .map((entry) => entry.initiatorType),
+  // Everything a first visit downloads: the page's own files and the model, and no runtime to run it with.
+  const downloads = await page.evaluate(() =>
+    [...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')].map((entry) => [
+      new URL(entry.name).pathname,
+      entry.decodedBodySize,
+    ]),
   );
-  assert.deepEqual(runtime, ['link']);
+  const names = new Set(downloads.map(([name]) => name));
+  assert.ok(names.has('/worker.js') && names.has(`/model/${manifest.file}`), [...names].join(' '));
+  const sizes = new Map(downloads); // a script the page and its worker both load is counted once
+  const total = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+  assert.ok(total < 300_000, `a first visit downloaded ${total} bytes: ${JSON.stringify([...sizes])}`);
 
   await page.click('#clear');
   await page.waitForFunction(() => document.getElementById('guess').textContent === 'Draw something…');
@@ -189,48 +202,46 @@ test('a second visit works without a network', async () => {
   await context.close();
 });
 
-test('a new release of the runtime replaces the kept one whole or not at all, and is used from the next visit', async () => {
-  const { context, page } = await open('');
+test('what an earlier version of the page kept for ONNX Runtime is let go', async () => {
+  // selftest.html has no service worker, so the cache can be filled as the old page left it.
+  const { context, page } = await open('selftest.html');
+  const retired = ['vendor/onnxruntime-web/ort-wasm-simd-threaded.wasm', 'preload.js', 'model/doodle.onnx?v=0123'];
+  await page.evaluate(async (names) => {
+    const cache = await caches.open('doodle-classifier-v1');
+    for (const name of [...names, 'style.css']) await cache.put(name, new Response('kept by an earlier version'));
+  }, retired);
+  await page.goto(server.url);
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('offline too'), null, {
     timeout: 30_000,
   });
-  const script = '/vendor/onnxruntime-web/ort.wasm.min.js';
-  const wasm = '/vendor/onnxruntime-web/ort-wasm-simd-threaded.wasm';
-  const released = Buffer.concat([await readFile(path.join(root, 'docs', script)), Buffer.from('\n// later\n')]);
-  // Looks in the service worker's own cache, not in the one a new release is downloaded into.
-  const keptIsNew = () =>
-    page.evaluate(
-      async (address) => {
-        const kept = await (await caches.open('doodle-classifier-v1')).match(address);
-        return (await kept.text()).endsWith('// later\n');
-      },
-      new URL(script.slice(1), server.url).href,
-    );
-  try {
-    // The server has a new script, but the WebAssembly file that goes with it cannot be had.
-    server.overrides.set(script, released);
-    server.overrides.set(wasm, 503);
-    await page.reload();
-    await ready(page);
-    await page.waitForTimeout(1500);
-    assert.equal(await keptIsNew(), false, 'half a release was kept');
+  const kept = await page.evaluate(async () => {
+    const cache = await caches.open('doodle-classifier-v1');
+    return (await cache.keys()).map((request) => request.url.replace(location.href, ''));
+  });
+  for (const name of retired) assert.ok(!kept.includes(name), `${name} is still kept: ${kept.join(' ')}`);
+  for (const name of ['style.css', 'worker.js', 'net.js', `model/${manifest.file}?v=${manifest.sha256.slice(0, 16)}`])
+    assert.ok(kept.includes(name), `${name} is not kept: ${kept.join(' ')}`);
+  await context.close();
+});
 
-    // Now all of it can: this visit still runs the kept release, and fetches the new one behind it.
-    server.overrides.delete(wasm);
-    await page.reload();
-    await ready(page);
-    const deadline = Date.now() + 20_000;
-    while (!(await keptIsNew())) {
-      assert.ok(Date.now() < deadline, 'the new release was never kept');
-      await page.waitForTimeout(200);
-    }
-    await context.setOffline(true);
-    await page.reload();
-    await ready(page);
-    assert.equal(await keptIsNew(), true);
-  } finally {
-    server.overrides.clear();
-  }
+test('without workers the model runs on the page, and gives the same answers', async () => {
+  // What a browser that cannot start a worker from a module does: here the constructor fails outright.
+  const { context, page, problems, checks } = await selftest((context) =>
+    context.addInitScript(() => {
+      window.Worker = class {
+        constructor() {
+          throw new Error('no workers here');
+        }
+      };
+    }),
+  );
+  assert.match(checks, /no worker/, 'the model ran on the page');
+
+  await page.goto(server.url);
+  await ready(page);
+  await draw(page, drawing.strokes);
+  await settledOn(page, drawing.category);
+  assert.deepEqual(problems, []);
   await context.close();
 });
 

@@ -2,9 +2,8 @@
 
 python -m unittest discover -s tests/py -v
 
-These need PyTorch (and, for the export helpers, ONNX Runtime); they are
-skipped where those are not installed, so the rest of the suite still runs
-with NumPy alone.
+These need PyTorch; they are skipped where it is not installed, so the rest of
+the suite still runs with NumPy alone.
 """
 
 from __future__ import annotations
@@ -16,15 +15,10 @@ import numpy as np
 try:
     import torch
 
-    from doodle import train
-    from doodle.model import DoodleNet, to_input
+    from doodle import export, train
+    from doodle.model import DoodleNet, predict_logits, to_input
 except ImportError:  # pragma: no cover - exercised only without PyTorch
     torch = None
-
-try:
-    from doodle import export
-except ImportError:  # pragma: no cover - exercised only without the export dependencies
-    export = None
 
 
 def blob_batch(n: int = 64) -> torch.Tensor:
@@ -109,23 +103,56 @@ class HandicapTest(unittest.TestCase):
         self.assertGreaterEqual(train.accuracy(model, images, labels), 0.99)
 
 
-@unittest.skipIf(export is None, "the export dependencies are not installed")
-class ExportHelpersTest(unittest.TestCase):
-    def test_calibration_images_come_from_every_unknown_category_alike(self):
-        known = np.zeros((8000, 784), dtype=np.uint8)
-        # 300 categories of 10 rows each, in category order as load_other returns them.
-        other = np.repeat(np.arange(300) % 250 + 1, 10 * 784).reshape(3000, 784).astype(np.uint8)
-        sample = export.calibration_sample(known, other, 900, np.random.default_rng(0))
-        self.assertEqual(sample.shape, (900, 784))
-        from_other = sample[sample[:, 0] > 0][:, 0]
-        self.assertEqual(len(from_other), 100, "one unknown drawing for every eight known")
-        self.assertGreater(from_other.max() - from_other.min(), 200, "not only the categories that come first")
+def trained_looking_model(outputs: int = 7) -> DoodleNet:
+    """A model whose batch norms hold statistics and weights unlike their initial ones, as after training."""
+    torch.manual_seed(0)
+    model = DoodleNet(outputs)
+    with torch.no_grad():
+        for module in model.modules():
+            if isinstance(module, torch.nn.BatchNorm2d):
+                module.weight.uniform_(0.5, 1.5)
+                module.bias.uniform_(-0.5, 0.5)
+                module.running_mean.uniform_(-0.5, 0.5)
+                module.running_var.uniform_(0.2, 2.0)
+    return model.eval()
 
-    def test_calibration_without_unknown_drawings_uses_the_classes_only(self):
-        known = np.arange(50, dtype=np.uint8)[:, None].repeat(784, axis=1)
-        sample = export.calibration_sample(known, None, 20, np.random.default_rng(0))
-        self.assertEqual(sample.shape, (20, 784))
-        self.assertEqual(len(set(sample[:, 0].tolist())), 20, "no image twice")
+
+@unittest.skipIf(torch is None, "PyTorch is not installed")
+class ExportTest(unittest.TestCase):
+    def setUp(self):
+        self.model = trained_looking_model()
+        rng = np.random.default_rng(0)
+        # Mostly background, like a drawing, with ink up to the borders.
+        self.images = (rng.integers(0, 256, (40, 784)) * (rng.random((40, 784)) < 0.3)).astype(np.uint8)
+
+    def test_the_folded_network_computes_what_pytorch_computes(self):
+        network = export.to_network(self.model)
+        self.assertEqual(
+            network.layers,
+            [
+                {"kind": "conv3x3", "in": 1, "out": 32, "pool": True},
+                {"kind": "conv3x3", "in": 32, "out": 64, "pool": True},
+                {"kind": "conv3x3", "in": 64, "out": 256, "pool": False},
+                {"kind": "linear", "in": 256, "out": 7},
+            ],
+        )
+        want = predict_logits(self.model, self.images)
+        np.testing.assert_allclose(network.logits(self.images), want, atol=1e-4, rtol=0)
+
+    def test_folding_uses_the_running_statistics_not_the_batch(self):
+        # A model left in training mode would normalise with the batch's own mean; the export must not.
+        self.model.train()
+        network = export.to_network(self.model)
+        self.model.eval()
+        np.testing.assert_allclose(
+            network.logits(self.images), predict_logits(self.model, self.images), atol=1e-4, rtol=0
+        )
+
+    def test_eight_bit_weights_stay_close_to_the_trained_ones(self):
+        network = export.to_network(self.model)
+        exact, rounded = network.logits(self.images), network.quantized().logits(self.images)
+        self.assertGreater(np.abs(rounded - exact).max(), 0, "rounding changes something")
+        self.assertLess(np.abs(rounded - exact).max(), 0.05 * np.abs(exact).max())
 
     def test_a_fixture_built_for_these_classes_is_accepted(self):
         fixture = {"samples": [{"category": "cat", "label": 0}, {"category": "fish", "label": 1}]}

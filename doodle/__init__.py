@@ -1,1 +1,1 @@
-"""Doodle classifier: Quick, Draw! -> small CNN -> ONNX -> browser."""
+"""Doodle classifier: Quick, Draw! -> small CNN -> a weight file the browser computes itself."""

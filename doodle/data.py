@@ -216,6 +216,27 @@ def block_starts(name: str, rows: int, available: int, blocks: int, seed: int = 
     return starts
 
 
+def bitmap_file(name: str) -> tuple[str, int, int]:
+    """Where a category's bitmaps are: ``(url, byte offset of the first row, number of rows)``."""
+    url = category_url(BITMAP_URL, name, ".npy")
+    offset, shape, descr = parse_npy_header(fetch_range(url, 0, 511))
+    if len(shape) != 2 or shape[1] != IMAGE_PIXELS or descr != "|u1":
+        raise ValueError(f"unexpected array layout for {name}: shape={shape} dtype={descr}")
+    return url, offset, shape[0]
+
+
+def fetch_bitmap_head(name: str, rows: int) -> np.ndarray:
+    """The first ``rows`` bitmaps of a category, read from the dataset itself.
+
+    Not from the local download, whose rows come from all over the file
+    (:func:`block_starts`): row *i* here is drawing *i* of the stroke files.
+    """
+    url, offset, available = bitmap_file(name)
+    rows = min(rows, available)
+    raw = fetch_range(url, offset, offset + rows * IMAGE_PIXELS - 1)
+    return np.frombuffer(raw, dtype=np.uint8).reshape(rows, IMAGE_PIXELS)
+
+
 def download_category(
     name: str,
     per_class: int,
@@ -236,7 +257,6 @@ def download_category(
     """
     path = bitmap_path(name, data_dir, group)
     plan_path = path.with_suffix(".rows.json")
-    url = category_url(BITMAP_URL, name, ".npy")
     wanted = {"blocks": blocks, "seed": seed}
     if path.exists():
         try:
@@ -249,10 +269,8 @@ def download_category(
         if same_places and (cached_rows == per_class or (blocks == 1 and cached_rows >= per_class)):
             return path, cached_rows, -1
 
-    offset, shape, descr = parse_npy_header(fetch_range(url, 0, 511))
-    if len(shape) != 2 or shape[1] != IMAGE_PIXELS or descr != "|u1":
-        raise ValueError(f"unexpected array layout for {name}: shape={shape} dtype={descr}")
-    plan = block_starts(name, per_class, shape[0], blocks, seed)
+    url, offset, available = bitmap_file(name)
+    plan = block_starts(name, per_class, available, blocks, seed)
     raw = b"".join(
         fetch_range(url, offset + first * IMAGE_PIXELS, offset + (first + count) * IMAGE_PIXELS - 1)
         for first, count in plan
@@ -271,8 +289,8 @@ def download_category(
     if blocks == 1:
         plan_path.unlink(missing_ok=True)
     else:
-        plan_path.write_text(json.dumps({**wanted, "available": shape[0], "rows": plan}) + "\n", encoding="utf-8")
-    return path, rows, shape[0]
+        plan_path.write_text(json.dumps({**wanted, "available": available, "rows": plan}) + "\n", encoding="utf-8")
+    return path, rows, available
 
 
 def file_size(url: str) -> int:

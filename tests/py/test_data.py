@@ -166,6 +166,12 @@ class DownloadCategoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected array layout"):
             data.download_category("cat", 3, self.data_dir)
 
+    def test_the_head_of_the_dataset_is_its_first_rows_whatever_was_downloaded(self):
+        # The local file holds rows from all over the dataset's; the fixture needs rows 0, 1, 2, ...
+        data.download_category("cat", 4, self.data_dir, blocks=2, seed=1)
+        np.testing.assert_array_equal(data.fetch_bitmap_head("cat", 3), self.pixels[:3])
+        self.assertEqual(len(data.fetch_bitmap_head("cat", 100)), self.ROWS, "no more than there are")
+
 
 class BlockStartsTest(unittest.TestCase):
     def test_one_block_is_the_first_rows(self):

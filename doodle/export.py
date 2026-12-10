@@ -1,17 +1,21 @@
-"""Export the trained model to ONNX, quantize it to int8, and verify parity.
+"""Export the trained model for the page, and verify that nothing was lost on the way.
 
     python -m doodle.export
 
 Steps:
-  1. PyTorch -> fp32 ONNX (single self-contained file).
-  2. Static int8 quantization (QDQ, 7-bit weights), calibrated on training images.
-  3. Parity check on held-out test images: fp32 ONNX must match PyTorch
-     numerically; int8 ONNX must agree on top-1 and keep its accuracy.
-     Any failure exits non-zero.
+  1. Fold each batch normalisation into the convolution before it, which
+     leaves plain convolutions and one linear layer: the network that
+     ``docs/net.js`` and ``doodle/runtime.py`` compute.
+  2. Check that network, run by the NumPy forward pass, against PyTorch on
+     held-out test images: the two must match numerically.
+  3. Round the weights to 8 bits each (one scale per output channel), which is
+     how they are stored, and check again: the rounded network must agree
+     with PyTorch on top-1 and keep its accuracy. Any failure exits non-zero
+     and writes nothing.
   4. Fit the temperature that makes the shipped model's percentages honest
      (on validation images), for the page to apply.
-  5. Write the shipped model, its manifest ``model.json`` (labels, temperature
-     and the model file's SHA-256, which the page checks) and
+  5. Write the weight file, its manifest ``model.json`` (layers, labels,
+     temperature and the weight file's SHA-256, which the page checks) and
      ``parity_fixture.json`` (expected outputs for the JavaScript tests) to
      the output directory.
 """
@@ -22,62 +26,17 @@ import argparse
 import base64
 import hashlib
 import json
-import shutil
 import sys
 from pathlib import Path
 
 import numpy as np
-import onnx
-import onnxruntime as ort
 import torch
-from onnxruntime.quantization import CalibrationDataReader, QuantFormat, QuantType, quantize_static
-from onnxruntime.quantization.shape_inference import quant_pre_process
 
-from .data import DATA_DIR, ROOT, load_other, load_split
+from .data import DATA_DIR, ROOT, load_split
 from .make_fixture import FIXTURE_PATH
 from .metrics import expected_calibration_error, fit_temperature, softmax, wilson_interval
-from .model import load_checkpoint, predict_logits
-from .runtime import (
-    INPUT_NAME,
-    MANIFEST_FORMAT,
-    MANIFEST_NAME,
-    OUTPUT_NAME,
-    onnx_session,
-    run_onnx,
-    sha256_of,
-    to_float,
-)
-
-
-class TrainImageReader(CalibrationDataReader):
-    """Feeds training images to the quantizer so it can measure activation ranges."""
-
-    def __init__(self, images: np.ndarray, batch_size: int = 100):
-        self.batches = iter(
-            {INPUT_NAME: to_float(images[i : i + batch_size])} for i in range(0, len(images), batch_size)
-        )
-
-    def get_next(self):
-        return next(self.batches, None)
-
-
-def calibration_sample(train: np.ndarray, other_train: np.ndarray | None, size: int, rng: np.random.Generator):
-    """Images for the quantizer to measure activation ranges on.
-
-    Mostly drawings of the classes plus, when the model has a "something else"
-    output, one unknown drawing for every eight: the model sees those in use.
-    Both are random samples, so every unknown category has the same chance.
-    """
-    if other_train is None or len(other_train) == 0:
-        return train[rng.choice(len(train), size=min(size, len(train)), replace=False)]
-    n_other = min(size // 9, len(other_train))
-    n_known = min(size - n_other, len(train))
-    return np.concatenate(
-        [
-            train[rng.choice(len(train), size=n_known, replace=False)],
-            other_train[rng.choice(len(other_train), size=n_other, replace=False)],
-        ]
-    )
+from .model import DoodleNet, load_checkpoint, predict_logits
+from .runtime import CONV, LINEAR, MANIFEST_FORMAT, MANIFEST_NAME, WEIGHTS_NAME, Network
 
 
 def check_fixture(fixture: dict, names: list[str]) -> None:
@@ -100,57 +59,47 @@ def check_fixture(fixture: dict, names: list[str]) -> None:
         )
 
 
-def strip_debug_metadata(path: Path) -> None:
-    """Remove the exporter's per-node debug metadata.
+@torch.no_grad()
+def to_network(model: DoodleNet) -> Network:
+    """The trained model as plain convolutions and a linear layer, batch normalisation folded in.
 
-    The PyTorch exporter records a Python stack trace for every node, which
-    embeds absolute paths from the exporting machine and adds bytes. None of it
-    is needed to run the model.
+    In evaluation mode a batch norm is a fixed scale and shift of each channel,
+    so it becomes part of the convolution's weights and a bias.
     """
-    proto = onnx.load(str(path))
-    for node in proto.graph.node:
-        del node.metadata_props[:]
-        node.doc_string = ""
-    for value in list(proto.graph.value_info) + list(proto.graph.input) + list(proto.graph.output):
-        del value.metadata_props[:]
-        value.doc_string = ""
-    proto.doc_string = ""
-    proto.graph.doc_string = ""
-    onnx.save(proto, str(path))
-
-
-def export_fp32(model: torch.nn.Module, path: Path) -> None:
-    example = torch.zeros(2, 1, 28, 28)
-    program = torch.onnx.export(
-        model,
-        (example,),
-        dynamo=True,
-        input_names=[INPUT_NAME],
-        output_names=[OUTPUT_NAME],
-        dynamic_shapes=({0: "batch"},),
-        external_data=False,
-    )
-    program.save(str(path), external_data=False)
-    strip_debug_metadata(path)
-    onnx.checker.check_model(onnx.load(str(path)))
-    stray = path.with_name(path.name + ".data")
-    if stray.exists():
-        raise SystemExit(f"export wrote external weights to {stray}; expected a single self-contained file")
+    layers, weights, biases = [], [], []
+    for block in model.features:
+        conv, norm = block[0], block[1]
+        gain = norm.weight / torch.sqrt(norm.running_var + norm.eps)
+        folded = conv.weight * gain[:, None, None, None]  # [out, in, ky, kx]
+        layers.append(
+            {
+                "kind": CONV,
+                "in": conv.in_channels,
+                "out": conv.out_channels,
+                "pool": any(isinstance(part, torch.nn.MaxPool2d) for part in block),
+            }
+        )
+        weights.append(folded.permute(2, 3, 1, 0).numpy())  # [ky, kx, in, out]
+        biases.append((norm.bias - norm.running_mean * gain).numpy())
+    linear = model.classifier
+    layers.append({"kind": LINEAR, "in": linear.in_features, "out": linear.out_features})
+    weights.append(linear.weight.t().numpy())  # [in, out]
+    biases.append(linear.bias.numpy())
+    return Network(layers, weights, biases)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", type=Path, default=ROOT / "checkpoints" / "model.pt")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
-    parser.add_argument("--build-dir", type=Path, default=ROOT / "build", help="intermediate ONNX files")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "docs" / "model", help="shipped model + metadata")
-    parser.add_argument("--ship", choices=["int8", "fp32"], default="int8", help="which model the demo loads")
     parser.add_argument("--parity-samples", type=int, default=1000)
-    parser.add_argument("--calibration-samples", type=int, default=1000)
-    parser.add_argument("--fp32-tolerance", type=float, default=1e-3, help="max |logit difference| vs PyTorch")
-    parser.add_argument("--int8-min-agreement", type=float, default=0.98, help="min top-1 agreement vs PyTorch")
-    parser.add_argument("--int8-max-accuracy-drop", type=float, default=0.01)
-    parser.add_argument("--max-size-kb", type=float, default=1024.0, help="size budget for the shipped model")
+    parser.add_argument(
+        "--float-tolerance", type=float, default=1e-3, help="max |logit difference| vs PyTorch before rounding"
+    )
+    parser.add_argument("--min-agreement", type=float, default=0.98, help="min top-1 agreement vs PyTorch")
+    parser.add_argument("--max-accuracy-drop", type=float, default=0.01)
+    parser.add_argument("--max-size-kb", type=float, default=1024.0, help="size budget for the weight file")
     args = parser.parse_args()
 
     model, checkpoint = load_checkpoint(args.checkpoint)
@@ -158,102 +107,66 @@ def main() -> None:
     outputs = checkpoint.get("labels", names)  # the classes plus, when trained with it, "something else"
     other_label = outputs[len(names)] if len(outputs) > len(names) else None
     split = load_split(checkpoint["per_class"], seed=checkpoint["seed"], data_dir=args.data_dir, categories=names)
-    train_x, _ = split["train"]
     val_x, val_y = split["val"]
     test_x, test_y = split["test"]
     rng = np.random.default_rng(checkpoint["seed"])
-    other_train = None
-    if other_label is not None:
-        other = load_other(
-            checkpoint["other_per_category"], seed=checkpoint["seed"], data_dir=args.data_dir, categories=names
-        )
-        other_train = other["train"]
     # Before anything is computed: a fixture built for other classes would make the JS tests meaningless.
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     check_fixture(fixture, names)
 
-    args.build_dir.mkdir(parents=True, exist_ok=True)
-    fp32_path = args.build_dir / "doodle_fp32.onnx"
-    prep_path = args.build_dir / "doodle_fp32_prep.onnx"
-    int8_path = args.build_dir / "doodle_int8.onnx"
+    # 1. Fold, 3. round -----------------------------------------------------------
+    exact = to_network(model)
+    shipped = exact.quantized()
+    weight_bytes = exact.to_bytes()
+    read_back = Network.from_bytes(exact.layers, weight_bytes)
+    if read_back.logits(test_x[:8]).tobytes() != shipped.logits(test_x[:8]).tobytes():
+        raise SystemExit("the weight file does not read back as the network it was written from")
 
-    # 1. Export -----------------------------------------------------------------
-    export_fp32(model, fp32_path)
-    opset = onnx.load(str(fp32_path)).opset_import[0].version
-    print(f"fp32 ONNX: {fp32_path}  {fp32_path.stat().st_size / 1024:.1f} KB  (opset {opset})")
-
-    # 2. Quantize ---------------------------------------------------------------
-    quant_pre_process(str(fp32_path), str(prep_path))
-    calibration = calibration_sample(train_x, other_train, args.calibration_samples, rng)
-    quantize_static(
-        str(prep_path),
-        str(int8_path),
-        TrainImageReader(calibration),
-        quant_format=QuantFormat.QDQ,
-        activation_type=QuantType.QInt8,
-        weight_type=QuantType.QInt8,
-        per_channel=True,
-        # 7-bit weights. With full 8-bit weights, ONNX Runtime's integer kernels
-        # on x86 CPUs without VNNI can overflow a 16-bit intermediate sum, so the
-        # same model gives different answers on different machines.
-        reduce_range=True,
-    )
-    print(f"int8 ONNX: {int8_path}  {int8_path.stat().st_size / 1024:.1f} KB")
-
-    # 3. Parity -----------------------------------------------------------------
-    # Each model runs once over the whole test split; the parity sample is a subset of it.
-    fp32_session, int8_session = onnx_session(fp32_path), onnx_session(int8_path)
+    # 2. Parity -------------------------------------------------------------------
+    # Each network runs once over the whole test split; the parity sample is a subset of it.
     torch_test_logits = predict_logits(model, test_x)
-    fp32_test_logits = run_onnx(fp32_session, test_x)
-    int8_test_logits = run_onnx(int8_session, test_x)
+    exact_test_logits = exact.logits(test_x)
+    shipped_test_logits = shipped.logits(test_x)
 
     sample = rng.choice(len(test_x), size=min(args.parity_samples, len(test_x)), replace=False)
-    torch_logits, fp32_logits, int8_logits = (
-        logits[sample] for logits in (torch_test_logits, fp32_test_logits, int8_test_logits)
+    torch_logits, exact_logits, shipped_logits = (
+        logits[sample] for logits in (torch_test_logits, exact_test_logits, shipped_test_logits)
     )
-
-    fp32_max_diff = float(np.abs(fp32_logits - torch_logits).max())
-    fp32_agreement = float((fp32_logits.argmax(1) == torch_logits.argmax(1)).mean())
-    int8_agreement = float((int8_logits.argmax(1) == torch_logits.argmax(1)).mean())
-    int8_max_prob_diff = float(np.abs(softmax(int8_logits) - softmax(torch_logits)).max())
+    exact_max_diff = float(np.abs(exact_logits - torch_logits).max())
+    exact_agreement = float((exact_logits.argmax(1) == torch_logits.argmax(1)).mean())
+    agreement = float((shipped_logits.argmax(1) == torch_logits.argmax(1)).mean())
+    max_prob_diff = float(np.abs(softmax(shipped_logits) - softmax(torch_logits)).max())
 
     torch_accuracy = float((torch_test_logits.argmax(1) == test_y).mean())
-    fp32_accuracy = float((fp32_test_logits.argmax(1) == test_y).mean())
-    int8_accuracy = float((int8_test_logits.argmax(1) == test_y).mean())
+    exact_accuracy = float((exact_test_logits.argmax(1) == test_y).mean())
+    accuracy = float((shipped_test_logits.argmax(1) == test_y).mean())
+    size_kb = len(weight_bytes) / 1024
 
-    print(f"\nParity on {len(sample)} held-out test images (vs PyTorch):")
-    print(f"  fp32 ONNX: max |logit diff| {fp32_max_diff:.2e}, top-1 agreement {fp32_agreement:.4f}")
-    print(f"  int8 ONNX: top-1 agreement {int8_agreement:.4f}, max |probability diff| {int8_max_prob_diff:.3f}")
+    print(f"Parity on {len(sample)} held-out test images (vs PyTorch):")
+    print(f"  folded, float weights: max |logit diff| {exact_max_diff:.2e}, top-1 agreement {exact_agreement:.4f}")
+    print(f"  8-bit weights (shipped): top-1 agreement {agreement:.4f}, max |probability diff| {max_prob_diff:.3f}")
     print(f"Test accuracy on all {len(test_x):,} test images:")
-    print(f"  PyTorch {torch_accuracy:.4f} | fp32 ONNX {fp32_accuracy:.4f} | int8 ONNX {int8_accuracy:.4f}")
+    print(f"  PyTorch {torch_accuracy:.4f} | folded {exact_accuracy:.4f} | 8-bit weights {accuracy:.4f}")
 
     failures = []
-    if fp32_max_diff > args.fp32_tolerance:
+    if exact_max_diff > args.float_tolerance:
         failures.append(
-            f"fp32 ONNX logits differ from PyTorch by {fp32_max_diff:.2e} (limit {args.fp32_tolerance:.0e})"
+            f"the folded network's logits differ from PyTorch by {exact_max_diff:.2e} "
+            f"(limit {args.float_tolerance:.0e})"
         )
-    if fp32_agreement < 1.0:
-        failures.append(f"fp32 ONNX top-1 agrees with PyTorch on only {fp32_agreement:.2%} of samples (need 100%)")
-    if int8_agreement < args.int8_min_agreement:
+    if exact_agreement < 1.0:
+        failures.append(f"the folded network agrees with PyTorch on only {exact_agreement:.2%} of samples (need 100%)")
+    if agreement < args.min_agreement:
         failures.append(
-            f"int8 ONNX top-1 agrees with PyTorch on only {int8_agreement:.2%} of samples "
-            f"(need {args.int8_min_agreement:.0%})"
+            f"with 8-bit weights, top-1 agrees with PyTorch on only {agreement:.2%} of samples "
+            f"(need {args.min_agreement:.0%})"
         )
-    if torch_accuracy - int8_accuracy > args.int8_max_accuracy_drop:
+    if torch_accuracy - accuracy > args.max_accuracy_drop:
         failures.append(
-            f"int8 ONNX loses {torch_accuracy - int8_accuracy:.2%} test accuracy "
-            f"(limit {args.int8_max_accuracy_drop:.0%})"
+            f"8-bit weights lose {torch_accuracy - accuracy:.2%} test accuracy (limit {args.max_accuracy_drop:.0%})"
         )
-
-    shipped_source, shipped_session, shipped_test_logits = (
-        (int8_path, int8_session, int8_test_logits)
-        if args.ship == "int8"
-        else (fp32_path, fp32_session, fp32_test_logits)
-    )
-    shipped_kb = shipped_source.stat().st_size / 1024
-    if shipped_kb > args.max_size_kb:
-        failures.append(f"shipped model is {shipped_kb:.0f} KB (budget {args.max_size_kb:.0f} KB)")
-
+    if size_kb > args.max_size_kb:
+        failures.append(f"the weight file is {size_kb:.0f} KB (budget {args.max_size_kb:.0f} KB)")
     if failures:
         print("\nPARITY CHECK FAILED", file=sys.stderr)
         for failure in failures:
@@ -265,24 +178,25 @@ def main() -> None:
     # 4. Calibrate ----------------------------------------------------------------
     # One number, fitted on validation images, that the page divides the logits by
     # so that "90%" is right about nine times in ten.
-    temperature = fit_temperature(run_onnx(shipped_session, val_x), val_y)
-    shipped_correct = shipped_test_logits.argmax(1) == test_y
-    ece_before = expected_calibration_error(softmax(shipped_test_logits).max(1), shipped_correct)
-    ece_after = expected_calibration_error(softmax(shipped_test_logits, temperature).max(1), shipped_correct)
+    temperature = fit_temperature(shipped.logits(val_x), val_y)
+    correct = shipped_test_logits.argmax(1) == test_y
+    ece_before = expected_calibration_error(softmax(shipped_test_logits).max(1), correct)
+    ece_after = expected_calibration_error(softmax(shipped_test_logits, temperature).max(1), correct)
     print(f"Temperature {temperature:.3f}: calibration error on test images {ece_before:.3f} -> {ece_after:.3f}")
 
     # 5. Ship -------------------------------------------------------------------
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    shipped_path = args.out_dir / "doodle.onnx"
-    shutil.copyfile(shipped_source, shipped_path)
+    weights_path = args.out_dir / WEIGHTS_NAME
+    weights_path.write_bytes(weight_bytes)
 
     bitmaps = np.stack([np.frombuffer(base64.b64decode(s["bitmap"]), dtype=np.uint8) for s in fixture["samples"]])
-    expected = run_onnx(shipped_path, bitmaps)
+    expected = shipped.logits(bitmaps)
     for sample_record, logits in zip(fixture["samples"], expected):
         sample_record["expected_logits"] = [round(float(v), 5) for v in logits]
-    fixture["model"] = {"file": shipped_path.name, "precision": args.ship, "onnxruntime": ort.__version__}
+    fixture["model"] = {"file": weights_path.name, "numpy": np.__version__}
     fixture["description"] += (
-        " expected_logits are the shipped model's outputs for the official bitmap, computed by onnxruntime in Python."
+        " expected_logits are the shipped model's outputs for the official bitmap, computed with NumPy "
+        "(doodle/runtime.py)."
     )
     (args.out_dir / "parity_fixture.json").write_text(
         json.dumps(fixture, separators=(",", ":")) + "\n", encoding="utf-8"
@@ -290,42 +204,40 @@ def main() -> None:
     fixture_accuracy = float((expected.argmax(1) == np.array([s["label"] for s in fixture["samples"]])).mean())
 
     # One file says everything the page needs to know about the model, and which
-    # model file it is talking about: the page checks the hash, so a cached copy
+    # weight file it is talking about: the page checks the hash, so a cached copy
     # of one can never be combined with a newer copy of the other.
     n_test = len(test_y)
     manifest = {
         "format": MANIFEST_FORMAT,
-        "file": shipped_path.name,
-        "sha256": sha256_of(shipped_path),
-        "size_bytes": shipped_path.stat().st_size,
-        "precision": args.ship,
+        "file": weights_path.name,
+        "sha256": hashlib.sha256(weight_bytes).hexdigest(),
+        "size_bytes": len(weight_bytes),
+        "weights": "int8, one float32 scale per output; arithmetic in float32",
+        "layers": exact.layers,
         "labels": outputs,
         "other_label": other_label,
         "temperature": round(temperature, 3),
         "checkpoint_sha256": hashlib.sha256(args.checkpoint.read_bytes()).hexdigest(),
         "calibration_error": {"raw": ece_before, "with_temperature": ece_after},
-        "opset": opset,
         "test_images": n_test,
-        "test_accuracy": {"pytorch": torch_accuracy, "onnx_fp32": fp32_accuracy, "onnx_int8": int8_accuracy},
+        "test_accuracy": {"pytorch": torch_accuracy, "folded": exact_accuracy, "shipped": accuracy},
         "test_accuracy_ci95": {
             "pytorch": wilson_interval(round(torch_accuracy * n_test), n_test),
-            "onnx_fp32": wilson_interval(round(fp32_accuracy * n_test), n_test),
-            "onnx_int8": wilson_interval(round(int8_accuracy * n_test), n_test),
+            "shipped": wilson_interval(round(accuracy * n_test), n_test),
         },
         "parity": {
             "samples": int(len(sample)),
-            "fp32_max_logit_diff": fp32_max_diff,
-            "fp32_top1_agreement": fp32_agreement,
-            "int8_top1_agreement": int8_agreement,
+            "folded_max_logit_diff": exact_max_diff,
+            "folded_top1_agreement": exact_agreement,
+            "shipped_top1_agreement": agreement,
         },
-        "fp32_size_bytes": fp32_path.stat().st_size,
-        "int8_size_bytes": int8_path.stat().st_size,
+        "float32_size_bytes": 4 * sum(weight.size + bias.size for weight, bias in zip(exact.weights, exact.biases)),
     }
     (args.out_dir / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    for old in ("labels.json", "model_info.json"):  # written by earlier versions of this script
+    for old in ("labels.json", "model_info.json", "doodle.onnx"):  # written by earlier versions of this script
         (args.out_dir / old).unlink(missing_ok=True)
     print(
-        f"\nShipped {args.ship} model: {shipped_path} ({shipped_kb:.1f} KB), {MANIFEST_NAME}, "
+        f"\nShipped: {weights_path} ({size_kb:.1f} KB), {MANIFEST_NAME}, "
         f"parity_fixture.json ({len(fixture['samples'])} drawings, model gets {fixture_accuracy:.1%} of them right)"
     )
 

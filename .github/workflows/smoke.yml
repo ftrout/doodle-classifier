@@ -31,13 +31,6 @@ jobs:
           # The job runs third-party install code (pip, npm); keep the token out of .git/config.
           persist-credentials: false
 
-      - name: Show the runner's processor
-        # Quantized inference takes different code paths on different x86 CPUs
-        # (with or without VNNI). Recording the CPU ties any failure to hardware.
-        run: |
-          grep -m 1 "model name" /proc/cpuinfo || true
-          echo "flags: $(grep -m 1 '^flags' /proc/cpuinfo | grep -o -w -E 'avx2|avx512f|avx512_vnni|avx_vnni' | sort -u | tr '\n' ' ')"
-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -68,17 +61,17 @@ jobs:
           ruff format --check doodle tests
           npm run lint
 
-      - name: JS tests (preprocessing parity, headline wording, guess steadying, page integrity) against the committed model
+      - name: JS tests (forward pass, preprocessing parity, headline wording, guess steadying, page integrity) against the committed model
         run: npm test
 
       - name: Install the browser for the browser tests
         # The version is the one the pinned playwright package asks for.
         run: npx playwright install --with-deps chromium
 
-      - name: Browser tests (the demo and selftest.html in headless Chromium, offline use, a model that cannot be loaded)
+      - name: Browser tests (the demo and selftest.html in headless Chromium, with and without a worker, offline use, a model that cannot be loaded)
         run: npm run test:browser
 
-      - name: Python unit tests (data handling, metrics, augmentation and export helpers; no network)
+      - name: Python unit tests (data handling, metrics, augmentation, the weight file and its forward pass, export; no network)
         run: python -m unittest discover -s tests/py -v
 
       - name: Download a tiny subset of Quick, Draw!
@@ -95,21 +88,21 @@ jobs:
           --other-per-category 40 --other-per-epoch 3000 --partial-per-epoch 3000
           --data-dir "$SMOKE_DIR/data" --out "$SMOKE_DIR/model.pt"
 
-      - name: Export to ONNX, quantize and check ONNX/PyTorch parity
-        # A one-epoch model has many near-tied predictions, so the int8 agreement
-        # threshold is looser here than the 98% used for the real model. The
-        # fp32 check stays strict.
+      - name: Export the weight file and check it against PyTorch
+        # A one-epoch model has many near-tied predictions, so the agreement
+        # threshold for the 8-bit weights is looser here than the 98% used for
+        # the real model. The check before rounding stays strict.
         run: >
           python -m doodle.export --checkpoint "$SMOKE_DIR/model.pt"
-          --data-dir "$SMOKE_DIR/data" --build-dir "$SMOKE_DIR/onnx" --out-dir "$SMOKE_DIR/model"
-          --int8-min-agreement 0.90 --int8-max-accuracy-drop 0.05
+          --data-dir "$SMOKE_DIR/data" --out-dir "$SMOKE_DIR/model"
+          --min-agreement 0.90 --max-accuracy-drop 0.05
 
       - name: Evaluate the exported model
         run: >
           python -m doodle.evaluate --checkpoint "$SMOKE_DIR/model.pt"
           --data-dir "$SMOKE_DIR/data" --model-dir "$SMOKE_DIR/model" --out-dir "$SMOKE_DIR/reports"
 
-      - name: JS preprocessing parity tests against the freshly exported model
+      - name: JS forward-pass and preprocessing parity tests against the freshly exported model
         run: npm test
         env:
           DOODLE_MODEL_DIR: build/smoke/model

@@ -5,10 +5,12 @@
 Writes ``reports/metrics.json``, ``reports/confusion_matrix.png`` and
 ``reports/per_class_accuracy.png``.
 
-Everything here is measured on the model file the page loads (``docs/model/``,
-the int8 ONNX export), run with ONNX Runtime and with the temperature from its
-manifest, because that is what a visitor gets. The PyTorch checkpoint it was
-exported from supplies the data split and, for reference, its own accuracy.
+Everything here is measured on the weight file the page loads
+(``docs/model/``, 8-bit weights), run by the NumPy forward pass in
+``doodle/runtime.py`` with the temperature from its manifest, because that is
+what a visitor gets: the page's own forward pass (``docs/net.js``) is tested to
+give the same outputs. The PyTorch checkpoint it was exported from supplies the
+data split and, for reference, its own accuracy.
 
 Besides plain accuracy this reports what a visitor to the demo experiences:
 how drawings of things the model has no class for are handled, whether the
@@ -37,7 +39,7 @@ from .metrics import (
     wilson_interval,
 )
 from .model import count_parameters, load_checkpoint, predict_logits
-from .runtime import load_manifest, onnx_session, run_onnx
+from .runtime import Network, load_manifest
 
 
 def plot_confusion_matrix(
@@ -126,12 +128,12 @@ def main() -> None:
     if manifest["labels"] != outputs:
         raise SystemExit(f"{args.model_dir}: labels differ from the checkpoint's")
     temperature = manifest["temperature"]
-    session = onnx_session(args.model_dir / manifest["file"])
+    network = Network.load(args.model_dir)
 
     split = load_split(checkpoint["per_class"], seed=checkpoint["seed"], data_dir=args.data_dir, categories=names)
     images, labels = split["test"]
 
-    logits = run_onnx(session, images)
+    logits = network.logits(images)
     predictions = logits.argmax(1)
     top5 = np.argsort(-logits, axis=1)[:, :5]
     pytorch_accuracy = float((predict_logits(model, images).argmax(1) == labels).mean())
@@ -145,7 +147,7 @@ def main() -> None:
     per_class_ci = {name: wilson_interval(int(matrix[i, i]), int(matrix[i].sum())) for i, name in enumerate(names)}
     pairs = most_confused(matrix, names)
 
-    print(f"Model: {args.model_dir / manifest['file']} ({manifest['precision']}, sha256 {manifest['sha256'][:12]}…)")
+    print(f"Model: {args.model_dir / manifest['file']} ({manifest['weights']}; sha256 {manifest['sha256'][:12]}…)")
     print(f"Test images: {n:,} ({n // len(names):,} per class)")
     print(
         f"Top-1 accuracy: {overall:.4f}  "
@@ -210,24 +212,22 @@ def main() -> None:
     else:
         novel_rows = other["novel"]
         unknown = {
-            "other_categories": unknown_report(softmax(run_onnx(session, other["test"]), temperature), other_index),
+            "other_categories": unknown_report(softmax(network.logits(other["test"]), temperature), other_index),
             "never_trained_categories": {
-                name: unknown_report(softmax(run_onnx(session, rows), temperature), other_index)
+                name: unknown_report(softmax(network.logits(rows), temperature), other_index)
                 for name, rows in novel_rows.items()
             },
         }
         # Empty only when categories.txt has made a class of every held-out category.
         unknown["never_trained_overall"] = (
-            unknown_report(
-                softmax(run_onnx(session, np.concatenate(list(novel_rows.values()))), temperature), other_index
-            )
+            unknown_report(softmax(network.logits(np.concatenate(list(novel_rows.values()))), temperature), other_index)
             if novel_rows
             else None
         )
         if other_index is not None:
             # The same network with the extra output switched off: what that output buys, and what it costs.
             def stated_without(rows: np.ndarray) -> float:
-                known_only = softmax(run_onnx(session, rows)[:, :other_index], temperature)
+                known_only = softmax(network.logits(rows)[:, :other_index], temperature)
                 return unknown_report(known_only, None)["stated_as_a_known_class"]
 
             unknown["without_the_extra_output"] = {
@@ -255,7 +255,7 @@ def main() -> None:
     plot_per_class_accuracy(per_class, overall, args.out_dir / "per_class_accuracy.png")
     final = checkpoint.get("final") or {}
     metrics = {
-        "model": {"file": manifest["file"], "precision": manifest["precision"], "sha256": manifest["sha256"]},
+        "model": {"file": manifest["file"], "weights": manifest["weights"], "sha256": manifest["sha256"]},
         "test_images": n,
         "top1_accuracy": overall,
         "top1_accuracy_ci95": overall_ci,

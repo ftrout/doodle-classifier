@@ -1,7 +1,7 @@
 {
   "name": "doodle-classifier-tests",
   "private": true,
-  "description": "Dev-only tooling: Node and browser tests and probes for the browser code, and the copy of ONNX Runtime Web the demo serves. The demo in docs/ needs no build step.",
+  "description": "Dev-only tooling: Node and browser tests and probes for the browser code. The demo in docs/ needs no build step and no library.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -13,13 +13,10 @@
     "lint": "biome check",
     "format": "biome check --write",
     "probe": "node tools/probe.mjs",
-    "vendor": "node tools/vendor-ort.mjs",
     "screenshots": "node tools/screenshots.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "onnxruntime-node": "1.31.1",
-    "onnxruntime-web": "1.31.1",
     "playwright": "1.63.0"
   }
 }
