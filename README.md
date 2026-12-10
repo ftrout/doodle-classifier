@@ -95,6 +95,8 @@ Measured on the 30,000 held-out test images (1,000 per class), which are never u
 | ONNX fp32 | 91.94% | 686 KB |
 | **ONNX int8 (shipped)** | **91.87%** (91.56 to 92.18) | **185 KB** |
 
+**Run to run.** The interval above says how far this model's score could be from its true accuracy. A different question is how much a re-run of the whole recipe moves it. Three runs that differ only in seed (which also changes the split, so each is scored on its own test images; PyTorch checkpoints, before quantization) scored between 91.82% and 92.23% top-1, and recognized between 52.9% and 57.2% of unknown drawings ([`reports/seeds.json`](reports/seeds.json)). The shipped model is the seed-0 run. A difference smaller than that between two versions of this model means nothing, and unknown-drawing detection in particular moves by about 4 points on the seed alone.
+
 ![Confusion matrix](reports/confusion_matrix.png)
 
 Most-confused pairs (errors in both directions, out of 2,000 test images per pair):
@@ -170,7 +172,7 @@ No drawing serves two purposes. The three downloads of a category (bitmaps, simp
 
 `python -m doodle.partials --check-regions` checks this against the dataset itself, by finding the bitmap of the first drawing of each stroke download.
 
-Full numbers are in [`reports/metrics.json`](reports/metrics.json) and [`reports/probe.json`](reports/probe.json), the training log in [`reports/training_log.json`](reports/training_log.json).
+Full numbers are in [`reports/metrics.json`](reports/metrics.json) and [`reports/probe.json`](reports/probe.json), the training log in [`reports/training_log.json`](reports/training_log.json), and the run-to-run spread in [`reports/seeds.json`](reports/seeds.json).
 
 ## Run the demo locally
 
@@ -244,6 +246,14 @@ python -m doodle.evaluate --checkpoint checkpoints/finished_only.pt --model-dir 
 node tools/probe.mjs --model-dir build/finished_only/model --out reports/finished_only/probe.json
 ```
 
+The run-to-run spread is two more training runs and one command:
+
+```bash
+python -m doodle.train --seed 1 --out checkpoints/seed1.pt
+python -m doodle.train --seed 2 --out checkpoints/seed2.pt
+python -m doodle.seeds checkpoints/model.pt checkpoints/seed1.pt checkpoints/seed2.pt   # writes reports/seeds.json
+```
+
 `npm run screenshots` redraws `docs/screenshot.jpg` and `docs/social.jpg` from the page as it is now.
 
 ## Updating ONNX Runtime Web
@@ -263,7 +273,7 @@ npm checks the package against the hash in `package-lock.json` when it installs 
 ```
 categories.txt        the 30 class names; line order is the class index
 all_categories.txt    the dataset's 345 category names (the rest feed "something else")
-doodle/               Python: download, partials, train, export, evaluate, reference rasterizer
+doodle/               Python: download, partials, train, export, evaluate, seeds, reference rasterizer
 docs/                 the static demo (GitHub Pages root)
   app.js              the page: drawing, loading and checking the model, the prediction loop
   preload.js          starts the runtime's download early on a first visit
@@ -282,7 +292,7 @@ tools/vendor-ort.mjs  copies ONNX Runtime Web into docs/vendor/
 
 ## Limitations
 
-- "Something else" catches 57% of the drawings it should, and 47% for categories it was never shown. The rest still get the nearest known class, usually hedged, sometimes not: a plain circle is a moon as far as the model is concerned, and the letter A is a house. More data does not fix this: the previous version of this model was trained on a third as many drawings of other categories (320 per category instead of 1,000) and caught the same 57% of these test drawings. It is a limit of a network this small looking at 28x28 pixels, and of the one point of accuracy the extra output is allowed to cost.
+- "Something else" catches 57% of the drawings it should, and 47% for categories it was never shown. The rest still get the nearest known class, usually hedged, sometimes not: a plain circle is a moon as far as the model is concerned, and the letter A is a house. More data did not visibly help: the previous version of this model was trained on a third as many drawings of other categories (320 per category instead of 1,000) and caught the same 57% of these test drawings, and re-runs of the current recipe land between 53% and 57%. It looks like a limit of a network this small looking at 28x28 pixels, and of the one point of accuracy the extra output is allowed to cost.
 - Accuracy falls with tilt: 87% at 20° and 72% at 30°, against 91% upright.
 - A guess shown while you are still drawing is about the drawing so far, and can be wrong until the last stroke.
 - Training samples the first 40% of each category file; the rest is reserved for measurement or not used.
