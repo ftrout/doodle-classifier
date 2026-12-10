@@ -1,11 +1,10 @@
 """Checks on the repository's own files.
 
-    python -m unittest discover -s tests/py -v
+python -m unittest discover -s tests/py -v
 """
 
 from __future__ import annotations
 
-import re
 import unittest
 from pathlib import Path
 

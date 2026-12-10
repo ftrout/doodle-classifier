@@ -7,13 +7,16 @@
 //   1. the probabilities are smoothed over time (an exponential moving average),
 //      so one odd frame cannot swing the bars;
 //   2. the guess only counts as "settled" once the pen has been lifted for a
-//      moment and the top label has stopped changing. The page uses tentative
-//      wording until then.
+//      moment, the drawing has not changed since (an undo changes it with the
+//      pen up), and the top label has stopped changing. The page uses
+//      tentative wording until then.
 //
 // This is display logic only: the model's own output is not altered, and the
 // smoothed values converge on it as soon as the drawing stops changing.
 
 const CONVERGED = 0.002;
+// A prediction that differs from the last one by more than this is a different drawing.
+const SAME_DRAWING = 1e-6;
 
 /**
  * @param {object} [options]
@@ -23,6 +26,7 @@ const CONVERGED = 0.002;
  */
 export function createSteadyGuess({ halfLifeMs = 180, pauseMs = 800, holdMs = 250 } = {}) {
   let smoothed = null;
+  let latest = null; // the model output last passed in, to tell when the drawing has changed
   let lastTime = 0;
   let top = -1;
   let topSince = 0;
@@ -30,6 +34,7 @@ export function createSteadyGuess({ halfLifeMs = 180, pauseMs = 800, holdMs = 25
 
   function reset() {
     smoothed = null;
+    latest = null;
     top = -1;
     penUpSince = null;
   }
@@ -43,11 +48,17 @@ export function createSteadyGuess({ halfLifeMs = 180, pauseMs = 800, holdMs = 25
    */
   function update(raw, now, penDown) {
     let converged = true;
+    let changed = false;
     if (smoothed === null || smoothed.length !== raw.length) {
       smoothed = Float32Array.from(raw);
+      latest = Float32Array.from(raw);
       top = -1;
       penUpSince = null;
     } else {
+      for (let i = 0; i < raw.length; i++) {
+        if (Math.abs(raw[i] - latest[i]) > SAME_DRAWING) changed = true;
+        latest[i] = raw[i];
+      }
       const elapsed = Math.max(0, now - lastTime);
       const keep = halfLifeMs > 0 ? 0.5 ** (elapsed / halfLifeMs) : 0;
       let furthest = 0;
@@ -67,8 +78,11 @@ export function createSteadyGuess({ halfLifeMs = 180, pauseMs = 800, holdMs = 25
       topSince = now;
     }
 
+    // The pause is counted from the last time the drawing changed: lifting the
+    // pen starts it, and so does an edit made with the pen up (undo). Without
+    // the second, the page would go on stating its answer to the old drawing.
     if (penDown) penUpSince = null;
-    else if (penUpSince === null) penUpSince = now;
+    else if (penUpSince === null || changed) penUpSince = now;
 
     const settled = penUpSince !== null && now - penUpSince >= pauseMs && now - topSince >= holdMs;
     return { probabilities: smoothed, top, settled, idle: converged && (settled || penDown) };

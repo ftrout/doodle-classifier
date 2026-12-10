@@ -2,8 +2,25 @@
 
 The dataset's 28x28 bitmaps live in one ``.npy`` file per category, each around
 100 MB. We only need a few thousand rows per class, so instead of downloading
-whole files we read the ``.npy`` header and fetch just the first N rows with an
-HTTP Range request.
+whole files we read the ``.npy`` header and fetch just the rows we want with
+HTTP Range requests.
+
+Every category's drawings are in the same order in all of the dataset's files
+(bitmaps, simplified strokes, raw strokes). Three things read from them, and
+each keeps to its own part of that order so that no drawing can serve two of
+them:
+
+  - the bitmaps for training, validation and testing come from the first
+    ``BITMAP_REGION`` of the rows, in blocks spread evenly over that range;
+  - the timed drawings that ``tools/probe.mjs`` replays start ``TIMED_START``
+    of the way into the raw stroke file (``doodle.fetch_timed``);
+  - the strokes that training turns into unfinished drawings start
+    ``PARTIAL_START`` of the way into the simplified stroke file
+    (``doodle.partials``).
+
+The first is a share of the rows and the other two are shares of the bytes;
+``python -m doodle.partials --check-regions`` measures which rows those byte
+offsets really are.
 """
 
 from __future__ import annotations
@@ -17,6 +34,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -36,8 +54,19 @@ NOVEL_CATEGORIES = ("banana", "clock", "dog", "door", "face", "hand", "shoe", "T
 BITMAP_URL = "https://storage.googleapis.com/quickdraw_dataset/full/numpy_bitmap/"
 SIMPLIFIED_URL = "https://storage.googleapis.com/quickdraw_dataset/full/simplified/"
 
+RAW_URL = "https://storage.googleapis.com/quickdraw_dataset/full/raw/"
+
 IMAGE_SIDE = 28
 IMAGE_PIXELS = IMAGE_SIDE * IMAGE_SIDE
+
+# Which part of every category file each use reads from (see the module docstring).
+BITMAP_REGION = 0.4
+TIMED_START = 0.6
+PARTIAL_START = 0.75
+DEFAULT_BLOCKS = 20
+
+PER_CLASS = 10_000  # drawings per class, before the 80/10/10 split
+OTHER_PER_CATEGORY = 1_000  # drawings from each category the model has no class for
 
 
 def load_categories(path: Path = CATEGORIES_FILE) -> list[str]:
@@ -162,32 +191,74 @@ def bitmap_path(name: str, data_dir: Path = DATA_DIR, group: str = "bitmaps") ->
     return data_dir / group / f"{name}.npy"
 
 
+def block_starts(name: str, rows: int, available: int, blocks: int, seed: int = 0) -> list[tuple[int, int]]:
+    """Where to read ``rows`` rows from a file of ``available``: ``[(first row, count), ...]``.
+
+    The first ``BITMAP_REGION`` of the file is cut into ``blocks`` equal
+    stretches and one run of rows is taken from a seeded random place in each,
+    so the sample covers that whole range for the price of ``blocks`` requests.
+    The places depend only on the arguments, so a repeated download fetches the
+    same rows. ``blocks=1`` takes the first rows of the file.
+    """
+    rows = min(rows, available)
+    region = max(rows, int(available * BITMAP_REGION))
+    blocks = max(1, min(blocks, rows))
+    if blocks == 1 or rows >= region:
+        return [(0, rows)]
+    rng = np.random.default_rng([seed, zlib.crc32(name.encode("utf-8"))])
+    edges = np.linspace(0, region, blocks + 1).astype(np.int64)
+    sizes = np.full(blocks, rows // blocks, dtype=np.int64)
+    sizes[: rows % blocks] += 1
+    starts = []
+    for low, high, size in zip(edges[:-1], edges[1:], sizes):
+        slack = int(high - low - size)
+        starts.append((int(low) + (int(rng.integers(0, slack + 1)) if slack > 0 else 0), int(size)))
+    return starts
+
+
 def download_category(
-    name: str, per_class: int, data_dir: Path = DATA_DIR, group: str = "bitmaps"
+    name: str,
+    per_class: int,
+    data_dir: Path = DATA_DIR,
+    group: str = "bitmaps",
+    blocks: int = 1,
+    seed: int = 0,
 ) -> tuple[Path, int, int]:
-    """Download the first ``per_class`` bitmaps of a category.
+    """Download ``per_class`` bitmaps of a category.
 
     Returns ``(path, rows_saved, rows_available)``. Skips the download when a
-    local file with at least ``per_class`` rows already exists; a local file
-    that cannot be read is fetched again. ``group`` is the sub-folder of
-    ``data_dir``: "bitmaps" for the model's classes, "other" for the categories
-    behind the "something else" output.
+    local file with at least ``per_class`` rows, taken from the same places,
+    already exists; a local file that cannot be read is fetched again.
+    ``group`` is the sub-folder of ``data_dir``: "bitmaps" for the model's
+    classes, "other" for the categories behind the "something else" output.
+    ``blocks`` is how many separate runs of rows to take (:func:`block_starts`);
+    1 takes the first rows of the file.
     """
     path = bitmap_path(name, data_dir, group)
+    plan_path = path.with_suffix(".rows.json")
     url = category_url(BITMAP_URL, name, ".npy")
+    wanted = {"blocks": blocks, "seed": seed}
     if path.exists():
         try:
             cached_rows = np.load(path, mmap_mode="r").shape[0]
+            cached_plan = json.loads(plan_path.read_text(encoding="utf-8")) if plan_path.exists() else {"blocks": 1}
         except (ValueError, OSError, EOFError):  # cut short, for instance by a full disk
-            cached_rows = 0
-        if cached_rows >= per_class:
+            cached_rows, cached_plan = 0, {}
+        same_places = cached_plan.get("blocks") == blocks and (blocks == 1 or cached_plan.get("seed") == seed)
+        # Blocks of a different size start elsewhere, so only the first rows can be reused for a smaller request.
+        if same_places and (cached_rows == per_class or (blocks == 1 and cached_rows >= per_class)):
             return path, cached_rows, -1
 
     offset, shape, descr = parse_npy_header(fetch_range(url, 0, 511))
     if len(shape) != 2 or shape[1] != IMAGE_PIXELS or descr != "|u1":
         raise ValueError(f"unexpected array layout for {name}: shape={shape} dtype={descr}")
-    rows = min(per_class, shape[0])
-    raw = fetch_range(url, offset, offset + rows * IMAGE_PIXELS - 1)
+    plan = block_starts(name, per_class, shape[0], blocks, seed)
+    raw = b"".join(
+        fetch_range(url, offset + first * IMAGE_PIXELS, offset + (first + count) * IMAGE_PIXELS - 1)
+        for first, count in plan
+        if count
+    )
+    rows = sum(count for _, count in plan)
     array = np.frombuffer(raw, dtype=np.uint8).reshape(rows, IMAGE_PIXELS)
 
     # Write next to the target and rename, so an interrupted run never leaves a
@@ -197,23 +268,40 @@ def download_category(
     with open(partial, "wb") as handle:
         np.save(handle, array)
     os.replace(partial, path)
+    if blocks == 1:
+        plan_path.unlink(missing_ok=True)
+    else:
+        plan_path.write_text(json.dumps({**wanted, "available": shape[0], "rows": plan}) + "\n", encoding="utf-8")
     return path, rows, shape[0]
+
+
+def file_size(url: str) -> int:
+    with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60) as response:
+        return int(response.headers["Content-Length"])
+
+
+def fetch_records(url: str, count: int, start_fraction: float = 0.0, chunk_bytes: int = 1 << 20) -> list[dict]:
+    """``count`` records of an ``.ndjson`` file, starting ``start_fraction`` of the way into it (in bytes)."""
+    start = int(file_size(url) * start_fraction) if start_fraction > 0 else 0
+    records: list[dict] = []
+    buffer = b""
+    first_chunk = start > 0
+    while len(records) < count:
+        buffer += fetch_range(url, start, start + chunk_bytes - 1)
+        start += chunk_bytes
+        *lines, buffer = buffer.split(b"\n")
+        if first_chunk:
+            lines = lines[1:]  # the range almost certainly began mid-record
+            first_chunk = False
+        for line in lines:
+            if line.strip():
+                records.append(json.loads(line))
+    return records[:count]
 
 
 def fetch_simplified_head(name: str, max_records: int, chunk_bytes: int = 1 << 20) -> list[dict]:
     """First ``max_records`` records of a category's simplified stroke file (.ndjson)."""
-    url = category_url(SIMPLIFIED_URL, name, ".ndjson")
-    records: list[dict] = []
-    buffer = b""
-    start = 0
-    while len(records) < max_records:
-        buffer += fetch_range(url, start, start + chunk_bytes - 1)
-        start += chunk_bytes
-        *lines, buffer = buffer.split(b"\n")
-        for line in lines:
-            if line.strip():
-                records.append(json.loads(line))
-    return records[:max_records]
+    return fetch_records(category_url(SIMPLIFIED_URL, name, ".ndjson"), max_records, chunk_bytes=chunk_bytes)
 
 
 def load_split(
@@ -290,3 +378,35 @@ def load_other(
     result: dict = {split: np.concatenate(chunks) for split, chunks in parts.items()}
     result["novel"] = {name: rows(name) for name in novel_categories(categories)}
     return result
+
+
+def partial_path(name: str, data_dir: Path = DATA_DIR) -> Path:
+    return data_dir / "partial" / f"{name}.npy"
+
+
+def load_partials(
+    data_dir: Path = DATA_DIR, categories: list[str] | None = None
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Unfinished drawings of the model's classes, rendered by ``python -m doodle.partials``.
+
+    Returns ``{"train" | "val": (images uint8 [n, 784], labels int64 [n])}``.
+    Each file holds several stages of every drawing; the last tenth of the
+    drawings (all of their stages) is the validation part.
+    """
+    categories = categories or load_categories()
+    parts: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {"train": [], "val": []}
+    for label, name in enumerate(categories):
+        path = partial_path(name, data_dir)
+        if not path.exists():
+            raise FileNotFoundError(f"{path} is missing; run `python -m doodle.partials` first")
+        stages = np.load(path)  # [drawings, stages per drawing, 784]
+        if stages.ndim != 3 or stages.shape[2] != IMAGE_PIXELS or stages.dtype != np.uint8:
+            raise ValueError(f"unexpected array layout in {path}: {stages.shape} {stages.dtype}")
+        n_val = stages.shape[0] // 10
+        for split, chunk in (("train", stages[: stages.shape[0] - n_val]), ("val", stages[stages.shape[0] - n_val :])):
+            images = chunk.reshape(-1, IMAGE_PIXELS)
+            parts[split].append((images, np.full(len(images), label, dtype=np.int64)))
+    return {
+        split: (np.concatenate([x for x, _ in chunks]), np.concatenate([y for _, y in chunks]))
+        for split, chunks in parts.items()
+    }

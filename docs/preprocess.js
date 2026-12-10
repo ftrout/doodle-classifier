@@ -33,13 +33,16 @@ export function simplifyStroke(xs, ys, epsilon = SIMPLIFY_EPSILON) {
   const stack = [[0, n - 1]];
   while (stack.length) {
     const [first, last] = stack.pop();
-    const ax = xs[first], ay = ys[first];
-    const dx = xs[last] - ax, dy = ys[last] - ay;
+    const ax = xs[first],
+      ay = ys[first];
+    const dx = xs[last] - ax,
+      dy = ys[last] - ay;
     const lengthSq = dx * dx + dy * dy;
     let worst = -1;
     let worstDistSq = epsilon * epsilon;
     for (let i = first + 1; i < last; i++) {
-      const px = xs[i] - ax, py = ys[i] - ay;
+      const px = xs[i] - ax,
+        py = ys[i] - ay;
       let distSq;
       if (lengthSq === 0) {
         distSq = px * px + py * py;
@@ -58,7 +61,8 @@ export function simplifyStroke(xs, ys, epsilon = SIMPLIFY_EPSILON) {
     }
   }
 
-  const outX = [], outY = [];
+  const outX = [],
+    outY = [];
   for (let i = 0; i < n; i++) {
     if (keep[i]) {
       outX.push(xs[i]);
@@ -73,7 +77,10 @@ export function simplifyStroke(xs, ys, epsilon = SIMPLIFY_EPSILON) {
  * normalization the dataset's "simplified" drawings went through.
  */
 export function normalizeStrokes(strokes) {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
   for (const [xs, ys] of strokes) {
     for (let i = 0; i < xs.length; i++) {
       if (xs[i] < minX) minX = xs[i];
@@ -96,7 +103,8 @@ export function normalizeStrokes(strokes) {
 
 /** Render normalized strokes to a Float32Array(784), row-major, values in 0..1. */
 export function rasterize(strokes) {
-  let maxX = 0, maxY = 0;
+  let maxX = 0,
+    maxY = 0;
   for (const [xs, ys] of strokes) {
     for (let i = 0; i < xs.length; i++) {
       if (xs[i] > maxX) maxX = xs[i];
@@ -113,7 +121,8 @@ export function rasterize(strokes) {
   const nearestSq = new Float32Array(grid * grid).fill(Infinity);
 
   const stampSegment = (ax, ay, bx, by) => {
-    const dx = bx - ax, dy = by - ay;
+    const dx = bx - ax,
+      dy = by - ay;
     const lengthSq = dx * dx + dy * dy;
     const col0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach) / unit));
     const col1 = Math.min(grid - 1, Math.ceil((Math.max(ax, bx) + reach) / unit));
@@ -126,7 +135,8 @@ export function rasterize(strokes) {
         let t = lengthSq === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / lengthSq;
         if (t < 0) t = 0;
         else if (t > 1) t = 1;
-        const ex = px - (ax + t * dx), ey = py - (ay + t * dy);
+        const ex = px - (ax + t * dx),
+          ey = py - (ay + t * dy);
         const distSq = ex * ex + ey * ey;
         const index = row * grid + col;
         if (distSq < nearestSq[index]) nearestSq[index] = distSq;
@@ -156,7 +166,7 @@ export function rasterize(strokes) {
           const distSq = nearestSq[base + sx];
           if (distSq === Infinity) continue;
           const coverage = (radius - Math.sqrt(distSq)) / unit + 0.5;
-          sum += coverage <= 0 ? 0 : coverage >= 1 ? 1 : coverage;
+          sum += Math.min(1, Math.max(0, coverage));
         }
       }
       image[row * SIDE + col] = Math.round((sum / samples) * 255) / 255;

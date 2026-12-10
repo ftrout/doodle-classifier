@@ -44,10 +44,8 @@ def strokes_to_bitmap(strokes: list[list[list[float]]]) -> np.ndarray:
         for ax, ay, bx, by in zip(x[:-1], y[:-1], x[1:], y[1:]):
             dx, dy = bx - ax, by - ay
             length_sq = dx * dx + dy * dy
-            if length_sq == 0:
-                t = 0.0
-            else:
-                t = np.clip(((px - ax) * dx + (py - ay) * dy) / length_sq, 0.0, 1.0)
+            # A stroke of a single point has no direction: every sub-sample is nearest to that point.
+            t = 0.0 if length_sq == 0 else np.clip(((px - ax) * dx + (py - ay) * dy) / length_sq, 0.0, 1.0)
             dist_sq = (px - (ax + t * dx)) ** 2 + (py - (ay + t * dy)) ** 2
             np.minimum(nearest_sq, dist_sq, out=nearest_sq)
 

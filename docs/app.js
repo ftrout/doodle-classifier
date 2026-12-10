@@ -5,24 +5,51 @@ import { headline } from './phrasing.js';
 import { SIDE, softmax, strokesToInput, topK } from './preprocess.js';
 import { createSteadyGuess } from './steady.js';
 
-const MODEL_URL = 'model/doodle.onnx';
-const LABELS_URL = 'model/labels.json';
-const INFO_URL = 'model/model_info.json';
+const MANIFEST_URL = 'model/model.json';
+const MANIFEST_FORMAT = 1;
 const TOP_K = 5;
 
-// Start the small downloads straight away; they do not need the runtime.
-const loadStarted = performance.now();
-const modelBytes = fetchOk(MODEL_URL).then((response) => response.arrayBuffer());
-const labelsJson = fetchOk(LABELS_URL).then((response) => response.json());
-const infoJson = fetchOk(INFO_URL).then((response) => response.json());
-// Rejections are reported from start(); this stops an "unhandled" warning first.
-for (const download of [modelBytes, labelsJson, infoJson]) download.catch(() => {});
-
-async function fetchOk(url) {
-  const response = await fetch(url);
+async function fetchOk(url, cache = 'default') {
+  const response = await fetch(url, { cache });
   if (!response.ok) throw new Error(`could not load ${url} (HTTP ${response.status})`);
   return response;
 }
+
+async function sha256Hex(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// model.json is the one description of the model: its labels, its temperature,
+// and the name and SHA-256 of the model file. The file is checked against that
+// hash, so a copy of one that a cache has kept can never be combined with a
+// newer copy of the other. If they do not match, both are fetched again past
+// every cache, once.
+async function downloadModel() {
+  for (const attempt of ['no-cache', 'reload']) {
+    const manifest = await (await fetchOk(MANIFEST_URL, attempt)).json();
+    if (
+      manifest.format !== MANIFEST_FORMAT ||
+      !Array.isArray(manifest.labels) ||
+      !/^[\w.-]+$/.test(manifest.file) ||
+      !/^[0-9a-f]{64}$/.test(manifest.sha256)
+    ) {
+      throw new Error(`${MANIFEST_URL} is not a model description this page understands`);
+    }
+    // The hash in the address makes every cache treat a new model as a new file.
+    const url = `model/${manifest.file}?v=${manifest.sha256.slice(0, 16)}`;
+    const bytes = await (await fetchOk(url, attempt === 'reload' ? 'reload' : 'default')).arrayBuffer();
+    // crypto.subtle only exists on https and localhost; elsewhere the check cannot be made.
+    if (!globalThis.crypto?.subtle || (await sha256Hex(bytes)) === manifest.sha256) return { manifest, bytes };
+  }
+  throw new Error('the model file does not match its description (model.json)');
+}
+
+// Start the small downloads straight away; they do not need the runtime.
+let loadStarted = performance.now();
+let modelDownload = downloadModel();
+// A rejection is reported from start(); this stops an "unhandled" warning first.
+modelDownload.catch(() => {});
 
 const pad = document.getElementById('pad');
 const hint = document.getElementById('hint');
@@ -36,6 +63,7 @@ const labelsList = document.getElementById('labels');
 const vocabTitle = document.getElementById('vocab-title');
 const clearButton = document.getElementById('clear');
 const undoButton = document.getElementById('undo');
+const retryButton = document.getElementById('retry');
 
 const ctx = pad.getContext('2d');
 const previewCtx = preview.getContext('2d');
@@ -51,6 +79,7 @@ let otherIndex = -1; // the model's "something else" output, if it has one
 let temperature = 1; // divides the logits so the percentages shown are calibrated
 let dirty = false; // the drawing changed since the last prediction
 let busy = false; // a prediction is in flight
+let predictAfter = 0; // no new prediction before this time (see tick)
 let raw = null; // the model's probabilities for the current drawing, null when it is empty
 let readyMessage = ''; // the status line once the model has loaded
 const steady = createSteadyGuess();
@@ -173,6 +202,7 @@ function endStroke(event) {
   }
   activePointer = null;
   if (pad.hasPointerCapture(event.pointerId)) pad.releasePointerCapture(event.pointerId);
+  predictAfter = 0; // the finished stroke is classified at once, however busy the page was
   drawingChanged();
 }
 
@@ -310,6 +340,7 @@ function announce(text) {
 }
 
 const previewImage = previewCtx.createImageData(SIDE, SIDE); // reused for every frame
+const SLOW_PREDICTION_MS = 4; // a quarter of a frame at 60 Hz
 
 function showModelInput(input) {
   const pixels = previewImage.data;
@@ -323,6 +354,12 @@ function showModelInput(input) {
   previewCtx.putImageData(previewImage, 0, 0);
 }
 
+async function runModel(input) {
+  const feeds = { [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 1, SIDE, SIDE]) };
+  const output = await session.run(feeds);
+  return output[session.outputNames[0]].data;
+}
+
 async function predict() {
   const drawn = strokes.filter(([xs]) => xs.length > 0);
   if (drawn.length === 0) {
@@ -330,11 +367,17 @@ async function predict() {
     raw = null;
     return;
   }
+  const started = performance.now();
   const input = strokesToInput(drawn);
   showModelInput(input);
-  const feeds = { [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 1, SIDE, SIDE]) };
-  const output = await session.run(feeds);
-  raw = softmax(output[session.outputNames[0]].data, temperature);
+  raw = softmax(await runModel(input), temperature);
+  // The whole drawing is rendered again for every prediction, which takes a
+  // fraction of a millisecond for a doodle but grows with the number of lines
+  // in it. A prediction that took long is followed by a pause three times as
+  // long, so that even a page-filling scribble leaves most of each frame to
+  // the pen.
+  const cost = performance.now() - started;
+  predictAfter = cost > SLOW_PREDICTION_MS ? performance.now() + 3 * cost : 0;
   // A failed frame says so below the bars; once inference works again, stop saying it.
   if (status.classList.contains('error')) {
     status.classList.remove('error');
@@ -358,7 +401,11 @@ function render(now) {
   highlightChip(view.top);
 
   const name = labels[view.top];
-  const { before, after, named = true } = headline(name, view.probabilities[view.top], {
+  const {
+    before,
+    after,
+    named = true,
+  } = headline(name, view.probabilities[view.top], {
     settled: view.settled,
     unknown: view.top === otherIndex,
   });
@@ -379,7 +426,7 @@ function requestTick() {
 
 function tick(now) {
   frameQueued = false;
-  if (dirty && !busy && session) {
+  if (dirty && !busy && session && performance.now() >= predictAfter) {
     dirty = false;
     busy = true;
     predict()
@@ -399,9 +446,20 @@ function tick(now) {
 
 // ------------------------------------------------------------------ start ---
 
+let barsBuilt = false;
+// After a failure inside the runtime (its .wasm did not arrive, say) it cannot be started a second time on the
+// same page, so "Try again" then loads the page again. A failed download of the model is simply repeated.
+let reloadToRetry = false;
+
 async function start() {
-  buildBars();
+  if (!barsBuilt) {
+    buildBars();
+    barsBuilt = true;
+  }
   showModelInput(null);
+  loading.hidden = false;
+  retryButton.hidden = true;
+  status.classList.remove('error');
   // Drawing works while the model loads; say when the wait is the big download.
   const slow = setTimeout(() => {
     guess.textContent = 'Loading the model…';
@@ -415,27 +473,84 @@ async function start() {
     // Fetch the runtime's .wasm from the folder its script came from (vendor/onnxruntime-web/).
     ort.env.wasm.wasmPaths = new URL('.', document.getElementById('ort-runtime').src).href;
 
-    labels = await labelsJson;
-    const info = await infoJson;
-    temperature = info.temperature ?? 1;
-    otherIndex = info.other_label ? labels.indexOf(info.other_label) : -1;
-    session = await ort.InferenceSession.create(new Uint8Array(await modelBytes), {
+    const { manifest, bytes } = await modelDownload;
+    reloadToRetry = true;
+    const loaded = await ort.InferenceSession.create(new Uint8Array(bytes), {
       executionProviders: ['wasm'],
       graphOptimizationLevel: 'all',
     });
+    // One run on an empty image: it warms the runtime up, and it shows how many
+    // outputs the model really has. A model with a different number of outputs
+    // than there are labels would put the wrong name on every guess.
+    session = loaded;
+    const outputs = (await runModel(new Float32Array(SIDE * SIDE))).length;
+    if (outputs !== manifest.labels.length) {
+      session = null;
+      throw new Error(`the model has ${outputs} outputs but model.json names ${manifest.labels.length}`);
+    }
+    labels = manifest.labels;
+    temperature = manifest.temperature > 0 ? manifest.temperature : 1;
+    otherIndex = manifest.other_label ? labels.indexOf(manifest.other_label) : -1;
     buildChips();
-    readyMessage = `Model ready in ${Math.round(performance.now() - loadStarted)} ms. Runs on your device.`;
+    const took = Math.round(performance.now() - loadStarted);
+    readyMessage = `Model ready in ${took} ms. Runs on your device.`;
     status.textContent = readyMessage;
     dirty = strokes.length > 0; // classify anything drawn while loading
     requestTick();
+    reloadToRetry = false;
+    keepForOffline();
   } catch (error) {
     console.error(error);
     guess.textContent = 'The model could not be loaded.';
     status.textContent = error.message;
     status.classList.add('error');
+    retryButton.hidden = false;
   } finally {
     clearTimeout(slow);
     loading.hidden = true;
+  }
+}
+
+retryButton.addEventListener('click', () => {
+  // Without the runtime's script there is nothing to retry with either.
+  if (typeof ort === 'undefined' || reloadToRetry) {
+    location.reload();
+    return;
+  }
+  guess.textContent = 'Loading the model…';
+  loadStarted = performance.now();
+  modelDownload = downloadModel();
+  modelDownload.catch(() => {});
+  start();
+});
+
+// ---------------------------------------------------------------- offline ---
+
+// sw.js keeps a copy of the page, the runtime and the model, so that a later
+// visit needs no network at all. On a first visit the service worker starts
+// after everything has been fetched, so it is told what this page loaded and
+// takes those files from the browser's cache.
+async function keepForOffline() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    await navigator.serviceWorker.register('sw.js');
+    const registration = await navigator.serviceWorker.ready;
+    const loaded = performance.getEntriesByType('resource').map((entry) => entry.name);
+    const urls = [...new Set([location.href.split('#')[0], ...loaded])].filter((url) =>
+      url.startsWith(location.origin),
+    );
+    const kept = new Promise((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = (event) => resolve(event.data);
+      registration.active.postMessage({ type: 'keep', urls }, [channel.port2]);
+    });
+    if ((await kept)?.ok && !status.classList.contains('error')) {
+      // Kept short: the status is one line on a phone, and the layout counts on that.
+      readyMessage = readyMessage.replace('Model ready', 'Ready').replace('device.', 'device, offline too.');
+      status.textContent = readyMessage;
+    }
+  } catch (error) {
+    console.warn('Offline use is not available:', error);
   }
 }
 

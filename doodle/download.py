@@ -3,9 +3,13 @@
     python -m doodle.download                 # 10,000 per class, about 235 MB, plus the "other" drawings
     python -m doodle.download --per-class 300 # tiny subset for smoke tests
 
-Besides the model's own classes this fetches a few hundred drawings of every
-other Quick, Draw! category (about 80 MB). They train and test the model's
+Besides the model's own classes this fetches 1,000 drawings of every other
+Quick, Draw! category (about 250 MB). They train and test the model's
 "something else" output; ``--other-per-category 0`` skips them.
+
+The rows are not the first ones of each file: they are taken in ``--blocks``
+runs spread over the first 40% of it (``doodle.data.block_starts``), at places
+fixed by ``--seed``, so a repeated download fetches the same rows.
 """
 
 from __future__ import annotations
@@ -19,7 +23,10 @@ import numpy as np
 
 from .data import (
     DATA_DIR,
+    DEFAULT_BLOCKS,
     IMAGE_SIDE,
+    OTHER_PER_CATEGORY,
+    PER_CLASS,
     bitmap_path,
     download_category,
     load_categories,
@@ -54,11 +61,20 @@ def save_contact_sheet(categories: list[str], data_dir: Path, out_path: Path, pe
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--per-class", type=int, default=10_000, help="rows to keep per category")
+    parser.add_argument("--per-class", type=int, default=PER_CLASS, help="rows to keep per category")
     parser.add_argument(
-        "--other-per-category", type=int, default=320,
+        "--other-per-category",
+        type=int,
+        default=OTHER_PER_CATEGORY,
         help="rows to keep from each category the model has no class for (0 to skip)",
     )
+    parser.add_argument(
+        "--blocks",
+        type=int,
+        default=DEFAULT_BLOCKS,
+        help="how many separate runs of rows to take from each file (1: the first rows of the file)",
+    )
+    parser.add_argument("--seed", type=int, default=0, help="fixes where in each file the runs of rows start")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--workers", type=int, default=6, help="parallel downloads")
     parser.add_argument("--contact-sheet", type=Path, default=None, help="optional PNG of sample drawings")
@@ -74,7 +90,12 @@ def main() -> None:
     started = time.perf_counter()
 
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        results = list(pool.map(lambda name: download_category(name, args.per_class, args.data_dir), categories))
+        results = list(
+            pool.map(
+                lambda name: download_category(name, args.per_class, args.data_dir, blocks=args.blocks, seed=args.seed),
+                categories,
+            )
+        )
 
     total_rows = 0
     total_bytes = 0
@@ -93,9 +114,16 @@ def main() -> None:
     if args.other_per_category > 0:
         others = other_categories(categories) + novel_categories(categories)
         print(f"Downloading {args.other_per_category:,} bitmaps from each of {len(others)} other categories")
+        # A category's "other" rows are few, so fewer runs: every run is one more request.
+        other_blocks = max(1, min(args.blocks, 4))
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             other_results = list(
-                pool.map(lambda name: download_category(name, args.other_per_category, args.data_dir, "other"), others)
+                pool.map(
+                    lambda name: download_category(
+                        name, args.other_per_category, args.data_dir, "other", blocks=other_blocks, seed=args.seed
+                    ),
+                    others,
+                )
             )
         for name, (path, rows, _) in zip(others, other_results):
             if rows < args.other_per_category:

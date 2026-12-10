@@ -213,9 +213,8 @@ h1 {
   margin: 0;
   display: grid;
   place-items: center;
-  color: var(--muted);
+  color: var(--muted); /* 4.9:1 on the pad in light mode, 6.1:1 in dark */
   font-size: 1.15rem;
-  opacity: 0.75;
   pointer-events: none;
   transition: opacity 0.2s;
 }
@@ -346,6 +345,9 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
 }
 
 .status.error { color: var(--accent); font-weight: 600; }
+
+#retry { margin-top: 10px; }
+#retry[hidden] { display: none; }
 
 /* Vocabulary + footer ---------------------------------------------------- */
 

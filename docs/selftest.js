@@ -1,4 +1,4 @@
-import { SIDE, bitmapToInput, rasterize, softmax, strokesToInput, topK } from './preprocess.js';
+import { bitmapToInput, rasterize, SIDE, softmax, strokesToInput, topK } from './preprocess.js';
 
 // Same thresholds as tests/js/preprocess.test.mjs. The expected outputs were
 // computed by native onnxruntime in Python; the WASM build must reproduce them.
@@ -34,18 +34,23 @@ try {
   ort.env.wasm.numThreads = 1;
   // The folder the runtime script came from, as in app.js.
   ort.env.wasm.wasmPaths = new URL('.', document.getElementById('ort-runtime').src).href;
+  const manifest = await fetchJson('model/model.json');
   const [fixture, session] = await Promise.all([
     fetchJson('model/parity_fixture.json'),
-    ort.InferenceSession.create('model/doodle.onnx', { executionProviders: ['wasm'] }),
+    ort.InferenceSession.create(`model/${manifest.file}`, { executionProviders: ['wasm'] }),
   ]);
   const predict = async (input) => {
     const output = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 1, SIDE, SIDE]) });
     return Array.from(output[session.outputNames[0]].data);
   };
 
-  let pixelWorst = 0, pixelTotal = 0;
-  let bitmapAgree = 0, bitmapWorstProb = 0, bitmapWorstLogit = 0;
-  let strokeAgree = 0, strokeWorstProb = 0;
+  let pixelWorst = 0,
+    pixelTotal = 0;
+  let bitmapAgree = 0,
+    bitmapWorstProb = 0,
+    bitmapWorstLogit = 0;
+  let strokeAgree = 0,
+    strokeWorstProb = 0;
   for (const sample of fixture.samples) {
     const bytes = decode(sample.bitmap);
     const want = softmax(sample.expected_logits);

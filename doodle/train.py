@@ -6,6 +6,10 @@
 Besides the classes in categories.txt the model gets one extra output,
 "something else", trained on a little of every other Quick, Draw! category, so
 the demo can say when a drawing is none of the things it knows.
+
+The demo runs the model while a drawing is still being made, so every epoch
+also includes unfinished drawings of the classes (``python -m doodle.partials``
+renders them); ``--partial-per-epoch 0`` trains on finished drawings only.
 """
 
 from __future__ import annotations
@@ -21,7 +25,16 @@ import numpy as np
 import torch
 from torch import nn
 
-from .data import DATA_DIR, OTHER_LABEL, ROOT, load_categories, load_other, load_split
+from .data import (
+    DATA_DIR,
+    OTHER_LABEL,
+    OTHER_PER_CATEGORY,
+    ROOT,
+    load_categories,
+    load_other,
+    load_partials,
+    load_split,
+)
 from .model import DoodleNet, count_parameters, to_input
 
 SHIFT = 2  # max random translation in pixels
@@ -98,15 +111,23 @@ def limit_other_cost(model: nn.Module, images: torch.Tensor, labels: torch.Tenso
     model.eval()
     logits = torch.cat([model(to_input(images[i : i + 2048])) for i in range(0, len(images), 2048)])
     ceiling = (logits[:, :-1].argmax(1) == labels).float().mean().item()
+    handicap = pick_handicap(logits, labels, max_cost)
+    model.classifier.bias[-1] -= handicap
+    return {"handicap": handicap, "val_acc_ignoring_other": ceiling}
+
+
+def pick_handicap(logits: torch.Tensor, labels: torch.Tensor, max_cost: float) -> float:
+    """The smallest handicap, in steps of 0.05, that keeps accuracy within ``max_cost`` of ignoring the last output."""
+    # Counted in whole drawings: a share held in 32 bits can fall a hair short of the share it equals.
+    needed = (logits[:, :-1].argmax(1) == labels).sum().item() - max_cost * len(labels) - 1e-6
     handicap = 0.0
     for step in range(0, 201):
         handicap = round(step * 0.05, 2)
         adjusted = logits.clone()
         adjusted[:, -1] -= handicap
-        if (adjusted.argmax(1) == labels).float().mean().item() >= ceiling - max_cost:
-            break
-    model.classifier.bias[-1] -= handicap
-    return {"handicap": handicap, "val_acc_ignoring_other": ceiling}
+        if (adjusted.argmax(1) == labels).sum().item() >= needed:
+            return handicap
+    raise ValueError(f"no handicap up to {handicap} keeps the cost within {max_cost}")
 
 
 @torch.no_grad()
@@ -129,27 +150,45 @@ def main() -> None:
     parser.add_argument("--label-smoothing", type=float, default=0.05)
     parser.add_argument("--widths", type=int, nargs="+", default=[32, 64, 256], help="channels of each conv block")
     parser.add_argument("--tilt", type=float, default=20.0, help="augmentation: max rotation in degrees (0 to disable)")
-    parser.add_argument("--squeeze", type=float, default=0.3, help="augmentation: max shrink of one axis (0 to disable)")
     parser.add_argument(
-        "--other-per-category", type=int, default=320,
+        "--squeeze", type=float, default=0.3, help="augmentation: max shrink of one axis (0 to disable)"
+    )
+    parser.add_argument(
+        "--other-per-category",
+        type=int,
+        default=OTHER_PER_CATEGORY,
         help=f'rows per category for the "{OTHER_LABEL}" output; 0 trains without that output',
     )
     parser.add_argument(
-        "--other-per-epoch", type=int, default=30_000,
+        "--other-per-epoch",
+        type=int,
+        default=30_000,
         help=f'how many "{OTHER_LABEL}" drawings to use in each epoch (a fresh random subset every epoch)',
     )
     parser.add_argument(
-        "--other-max-cost", type=float, default=0.01,
+        "--other-max-cost",
+        type=float,
+        default=0.01,
         help=f'most validation accuracy on the real classes that the "{OTHER_LABEL}" output may cost; '
         "after training, that output is handicapped just enough to stay within this",
     )
+    parser.add_argument(
+        "--partial-per-epoch",
+        type=int,
+        default=30_000,
+        help="how many unfinished drawings of the classes to add to each epoch "
+        "(a fresh random subset every epoch); 0 trains on finished drawings only",
+    )
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--threads", type=int, default=0, help="CPU threads to use (0: PyTorch's default)")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--out", type=Path, default=ROOT / "checkpoints" / "model.pt")
     parser.add_argument("--log", type=Path, default=None, help="optional JSON file for the training history")
     args = parser.parse_args()
 
     seed_everything(args.seed)
+    if args.threads > 0:
+        torch.set_num_threads(args.threads)
     categories = load_categories()
     split = load_split(args.per_class, seed=args.seed, data_dir=args.data_dir, categories=categories)
     train_x, train_y = (torch.from_numpy(a) for a in split["train"])
@@ -170,8 +209,20 @@ def main() -> None:
         train_x = torch.cat([train_x, other_train])
         train_y = torch.cat([train_y, torch.full((len(other_train),), other_index, dtype=torch.int64)])
 
+    # Unfinished drawings of the classes, labelled as the class they are on the way to.
+    n_finished = len(train_x)
+    partial_per_epoch = 0
+    partial_val = None
+    if args.partial_per_epoch > 0:
+        partial = load_partials(data_dir=args.data_dir, categories=categories)
+        partial_train_x, partial_train_y = (torch.from_numpy(a) for a in partial["train"])
+        partial_val = tuple(torch.from_numpy(a) for a in partial["val"])
+        partial_per_epoch = min(args.partial_per_epoch, len(partial_train_x))
+        train_x = torch.cat([train_x, partial_train_x])
+        train_y = torch.cat([train_y, partial_train_y])
+
     model = DoodleNet(len(labels), widths=tuple(args.widths))
-    epoch_size = n_known + other_per_epoch
+    epoch_size = n_known + other_per_epoch + partial_per_epoch
     steps_per_epoch = (epoch_size + args.batch_size - 1) // args.batch_size
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
@@ -180,10 +231,14 @@ def main() -> None:
     loss_fn = nn.CrossEntropyLoss(label_smoothing=args.label_smoothing)
     generator = torch.Generator().manual_seed(args.seed)
 
+    mix = f"train {n_known:,}"
+    if other_per_epoch:
+        mix += f" + {other_per_epoch:,} of {n_finished - n_known:,} other per epoch"
+    if partial_per_epoch:
+        mix += f" + {partial_per_epoch:,} of {len(train_x) - n_finished:,} unfinished per epoch"
     print(
         f"{len(categories)} classes{f' + {OTHER_LABEL!r}' if other_val_x is not None else ''} | "
-        f"train {n_known:,}{f' + {other_per_epoch:,} of {len(train_x) - n_known:,} other per epoch' if other_per_epoch else ''} "
-        f"val {len(val_x):,} | "
+        f"{mix} | val {len(val_x):,} | "
         f"{count_parameters(model):,} parameters | {torch.get_num_threads()} CPU threads | torch {torch.__version__}"
     )
 
@@ -192,10 +247,13 @@ def main() -> None:
     for epoch in range(1, args.epochs + 1):
         model.train()
         epoch_started = time.perf_counter()
-        # Every known drawing, plus a fresh random subset of the "other" drawings.
+        # Every known drawing, plus fresh random subsets of the "other" and the unfinished drawings.
         pool = torch.arange(n_known)
         if other_per_epoch:
-            extra = n_known + torch.randperm(len(train_x) - n_known, generator=generator)[:other_per_epoch]
+            extra = n_known + torch.randperm(n_finished - n_known, generator=generator)[:other_per_epoch]
+            pool = torch.cat([pool, extra])
+        if partial_per_epoch:
+            extra = n_finished + torch.randperm(len(train_x) - n_finished, generator=generator)[:partial_per_epoch]
             pool = torch.cat([pool, extra])
         order = pool[torch.randperm(len(pool), generator=generator)]
         running_loss = 0.0
@@ -229,6 +287,9 @@ def main() -> None:
             other_target = torch.full((len(other_val_x),), len(labels) - 1, dtype=torch.int64)
             record["val_other_caught"] = accuracy(model, other_val_x, other_target)
             note = f"  other caught {record['val_other_caught']:.4f}"
+        if partial_val is not None:
+            record["val_unfinished_acc"] = accuracy(model, *partial_val)
+            note += f"  unfinished {record['val_unfinished_acc']:.4f}"
         history.append(record)
         print(
             f"epoch {epoch:>2}/{args.epochs}  loss {record['train_loss']:.4f}  "
@@ -246,7 +307,9 @@ def main() -> None:
             f"{OTHER_LABEL!r} output handicapped by {final['handicap']:.2f}: val acc {final['val_acc']:.4f} "
             f"({final['val_acc_ignoring_other']:.4f} if it is ignored), other caught {final['val_other_caught']:.4f}"
         )
-    print(f"Training took {total_seconds:.1f} s ({total_seconds / 60:.1f} min). Final val accuracy {final['val_acc']:.4f}")
+    print(
+        f"Training took {total_seconds:.1f} s ({total_seconds / 60:.1f} min). Final val accuracy {final['val_acc']:.4f}"
+    )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
@@ -255,6 +318,7 @@ def main() -> None:
             "categories": categories,
             "labels": labels,
             "other_per_category": args.other_per_category,
+            "partial_per_epoch": partial_per_epoch,
             "widths": list(args.widths),
             "per_class": args.per_class,
             "seed": args.seed,

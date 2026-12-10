@@ -1,0 +1,19 @@
+# Tool configuration only: the pipeline in doodle/ is run from a checkout
+# (`python -m doodle.train`), not installed. Its dependencies are in requirements.txt.
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E", "W", # pycodestyle
+    "F",      # pyflakes
+    "I",      # import order
+    "B",      # likely bugs
+    "UP",     # outdated syntax
+    "SIM",    # needless complexity
+]
+ignore = [
+    "B905", # zip() without strict=: the pairs zipped here are built side by side
+]

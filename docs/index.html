@@ -15,19 +15,20 @@
   <meta property="og:description" content="Draw a doodle and a small neural network running entirely in your browser guesses what it is, live.">
   <meta property="og:url" content="https://ftrout.github.io/doodle-classifier/">
   <meta property="og:image" content="https://ftrout.github.io/doodle-classifier/social.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="A drawn cat recognized as “cat” by the Doodle Classifier demo">
   <meta name="twitter:card" content="summary_large_image">
 
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
 
-  <!-- The WebAssembly runtime is by far the largest download, so start it
-       before any script runs. ONNX Runtime Web is served from this site
-       (vendor/, copied by `npm run vendor`), so the page loads nothing from
-       any other host. `crossorigin` makes the preload match the runtime's own
-       fetch() of the file, so the browser uses it instead of downloading twice. -->
-  <link rel="preload" as="fetch" type="application/wasm" crossorigin
-        href="vendor/onnxruntime-web/ort-wasm-simd-threaded.wasm">
+  <!-- The WebAssembly runtime is by far the largest download, so preload.js
+       starts it before the scripts that use it have arrived (on a first
+       visit; later ones have a copy, see sw.js). ONNX Runtime Web is served
+       from this site (vendor/, copied by `npm run vendor`), so the page loads
+       nothing from any other host. -->
+  <script async src="preload.js"></script>
   <link rel="modulepreload" href="vendor/onnxruntime-web/ort-wasm-simd-threaded.mjs">
   <link rel="modulepreload" href="preprocess.js">
   <link rel="modulepreload" href="phrasing.js">
@@ -51,7 +52,7 @@
 
     <section class="stage" aria-label="Drawing area">
       <div class="canvas-wrap">
-        <canvas id="pad" aria-label="Drawing canvas. Draw with a mouse, finger or pen."></canvas>
+        <canvas id="pad" role="img" aria-label="Drawing canvas. Draw with a mouse, finger or pen."></canvas>
         <p id="hint" class="hint">Draw here</p>
       </div>
       <div class="controls">
@@ -71,6 +72,7 @@
         <!-- five rows are created by app.js -->
       </ol>
       <p id="status" class="status" role="status"></p>
+      <button id="retry" type="button" hidden>Try again</button>
     </section>
 
     <section class="vocab" aria-label="Things the model knows">
