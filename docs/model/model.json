@@ -1,7 +1,7 @@
 {
   "format": 1,
   "file": "doodle.onnx",
-  "sha256": "12c730b1af80170c4b1e85e96cd68f1bce94b793e83d8f653380fedced038f3c",
+  "sha256": "397353f21a06639684b1dd3d21d52ab2687f450adf0e93016bea101d5684bdce",
   "size_bytes": 189896,
   "precision": "int8",
   "labels": [
@@ -38,24 +38,39 @@
     "something else"
   ],
   "other_label": "something else",
-  "temperature": 0.7,
-  "checkpoint_sha256": null,
+  "temperature": 0.68,
+  "checkpoint_sha256": "6bf26a9cfdc58940b82c4a5bb09ea55504c3f9f1e3b12c90d638b9617a45469b",
   "calibration_error": {
-    "raw": 0.08388228089362385,
-    "with_temperature": 0.013648728557924428
+    "raw": 0.0848481393508613,
+    "with_temperature": 0.014046882716566369
   },
   "opset": 20,
+  "test_images": 30000,
   "test_accuracy": {
-    "pytorch": 0.9202666666666667,
-    "onnx_fp32": 0.9202666666666667,
-    "onnx_int8": 0.9216
+    "pytorch": 0.9194,
+    "onnx_fp32": 0.9194,
+    "onnx_int8": 0.9187333333333333
+  },
+  "test_accuracy_ci95": {
+    "pytorch": [
+      0.9162655730351125,
+      0.9224270295814804
+    ],
+    "onnx_fp32": [
+      0.9162655730351125,
+      0.9224270295814804
+    ],
+    "onnx_int8": [
+      0.915587403896154,
+      0.9217720361030225
+    ]
   },
   "parity": {
     "samples": 1000,
-    "fp32_max_logit_diff": 1.52587890625e-05,
+    "fp32_max_logit_diff": 5.245208740234375e-06,
     "fp32_top1_agreement": 1.0,
     "int8_top1_agreement": 0.995
   },
-  "fp32_size_bytes": 702367,
+  "fp32_size_bytes": 702371,
   "int8_size_bytes": 189896
 }
