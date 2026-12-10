@@ -584,6 +584,96 @@ test('the picture the model sees can be shown large', async () => {
   await context.close();
 });
 
+test('the large picture fits the screen, also a phone held sideways', async () => {
+  for (const viewport of [
+    { width: 568, height: 320 },
+    { width: 844, height: 390 },
+    { width: 320, height: 568 },
+    { width: 1280, height: 400 },
+  ]) {
+    const { context, page, problems } = await open('');
+    await page.setViewportSize(viewport);
+    await ready(page);
+    await page.click('#see');
+    const at = `at ${viewport.width}x${viewport.height}`;
+    const { box, picture, words } = await page.evaluate(() => {
+      const rect = (node) => {
+        const { top, bottom, left, right, width } = node.getBoundingClientRect();
+        return { top, bottom, left, right, width };
+      };
+      const popover = document.getElementById('model-big');
+      return {
+        box: rect(popover),
+        picture: rect(document.getElementById('preview-big')),
+        words: rect(popover.querySelector('p')),
+      };
+    });
+    assert.ok(box.top >= 0 && box.bottom <= viewport.height, `it runs from ${box.top} to ${box.bottom} ${at}`);
+    assert.ok(box.left >= 0 && box.right <= viewport.width, `it runs from ${box.left} to ${box.right} ${at}`);
+    // All of the picture and of the sentence about it are inside, with nothing to scroll to.
+    for (const part of [picture, words]) {
+      assert.ok(part.top >= box.top && part.bottom <= box.bottom, `${JSON.stringify(part)} in ${JSON.stringify(box)}`);
+      assert.ok(part.width >= 120, `a part of it is ${part.width} wide ${at}`);
+    }
+    // It leaves little of a small screen to press outside of: a press on it closes it too.
+    await page.click('#preview-big');
+    assert.equal(await page.isHidden('#model-big'), true);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test('a browser without popovers has no button that does nothing', async () => {
+  const { context, page, problems } = await open('', (context) =>
+    context.addInitScript(() => {
+      delete HTMLElement.prototype.popover;
+    }),
+  );
+  await ready(page);
+  assert.equal(await page.isDisabled('#see'), true);
+  assert.equal(await page.getAttribute('#see', 'aria-label'), 'What the model sees');
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('the pad stays sharp when the screen it is on changes', async () => {
+  // A page zoomed on a wide screen: the pad keeps its size on the page, and
+  // covers more of the screen's pixels. (The browser tells a zoomed page that
+  // its window was resized. This one, told to draw at twice the density, is not
+  // told, so the test says it.)
+  const { context, page, problems } = await open('');
+  await ready(page);
+  await draw(page, drawing.strokes);
+  const pixels = () =>
+    page.evaluate(() => {
+      const pad = document.getElementById('pad');
+      const data = pad.getContext('2d').getImageData(0, 0, pad.width, pad.height).data;
+      let inked = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i] > 127) inked += 1;
+      return { width: pad.width, inked, shown: pad.getBoundingClientRect().width, ratio: devicePixelRatio };
+    });
+  const before = await pixels();
+  const session = await context.newCDPSession(page);
+  await session.send('Emulation.setDeviceMetricsOverride', {
+    width: 1100,
+    height: 800,
+    deviceScaleFactor: 2,
+    mobile: false,
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  await page.waitForFunction((width) => document.getElementById('pad').width !== width, before.width);
+  const after = await pixels();
+  assert.equal(after.ratio, 2);
+  assert.equal(after.width, Math.round(after.shown * 2), 'one pixel of the pad for each of the screen');
+  // The drawing was drawn again at the new size: about four times the ink, not none of it.
+  assert.ok(after.inked > 3 * before.inked, `${before.inked} pixels of ink before, ${after.inked} after`);
+  await context.close();
+  assert.deepEqual(
+    problems.filter((problem) => !problem.includes('willReadFrequently')), // this test's own reading of the pad
+    [],
+  );
+});
+
 test('the buttons under the pad fit it at every size, as names or as icons', async () => {
   for (const viewport of [
     { width: 1280, height: 800 },

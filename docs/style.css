@@ -367,22 +367,37 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
    a press anywhere else or on Escape. No display here, or it would never hide. */
 .model-big {
   width: min(300px, calc(100vw - 32px));
+  max-height: calc(100vh - 16px); /* and scrolls, should a screen be smaller still */
+  overflow: auto;
   padding: 16px;
   color: var(--ink);
   background: var(--surface);
   border: 2px solid var(--line);
   border-radius: var(--radius);
   box-shadow: 0 18px 50px -20px rgb(0 0 0 / 0.5);
+  cursor: pointer; /* a press closes it */
 }
 
 .model-big::backdrop { background: rgb(0 0 0 / 0.35); }
-.model-big canvas { height: auto; aspect-ratio: 1; border-radius: 8px; }
+#preview-big { height: auto; aspect-ratio: 1; border-radius: 8px; }
 .model-big p { margin: 12px 0 0; color: var(--muted); font-size: 0.9rem; }
 
-/* A browser without popovers would show it as part of the page. */
+/* A screen too short for the picture above its caption (a phone held
+   sideways): the caption goes beside it. */
+@media (max-height: 480px) and (min-width: 480px) {
+  .model-big { width: min(540px, calc(100vw - 32px)); }
+  .model-big:popover-open { display: flex; align-items: center; gap: 16px; }
+  #preview-big { flex: none; width: min(220px, calc(100vh - 64px)); }
+  .model-big p { margin: 0; }
+}
+
+/* A browser without popovers would show it as part of the page, and has no
+   use for the button (app.js switches that off). */
 @supports not selector(:popover-open) {
   .model-big { display: none; }
 }
+
+.see:disabled { cursor: default; border-color: var(--line); }
 
 /* On the pad: an example to watch while it is empty, and the challenge. */
 
