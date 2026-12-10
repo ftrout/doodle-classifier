@@ -130,15 +130,29 @@ test('a drawing made with the pointer is recognized, announced, and can be undon
   await ready(page);
   assert.equal(await headline(page), 'Draw something…');
   assert.equal(await page.getAttribute('#undo', 'aria-disabled'), 'true');
-  assert.equal((await page.locator('#labels li').count()) + (manifest.other_label ? 1 : 0), manifest.labels.length);
+  assert.equal((await page.locator('#labels button').count()) + (manifest.other_label ? 1 : 0), manifest.labels.length);
+  // Nothing to guess at yet: a line on what will be there, in place of five empty bars.
+  assert.equal(await page.isVisible('#empty'), true);
+  assert.equal(await page.isHidden('#bars'), true);
 
   await draw(page, drawing.strokes);
   assert.match(await headline(page), /…$/, 'tentative wording right after the last stroke');
   await settledOn(page, drawing.category);
   const settled = await headline(page);
   assert.equal(await page.textContent('#announce'), settled, 'the settled guess is announced to screen readers');
+  assert.equal(await page.isVisible('#bars'), true);
+  assert.equal(await page.isHidden('#empty'), true);
   assert.equal(await page.textContent('.bar-row:first-child .bar-label'), drawing.category);
-  assert.equal(await page.textContent('#labels li.top'), drawing.category);
+  assert.equal(await page.textContent('#labels button.top'), drawing.category);
+  // "something else" is not one of the things, and is the only row marked as apart from them.
+  if (manifest.other_label) {
+    const marked = await page
+      .locator('.bar-row')
+      .evaluateAll((rows) =>
+        rows.map((row) => [row.querySelector('.bar-label').textContent, row.classList.contains('other')]),
+      );
+    for (const [name, other] of marked) assert.equal(other, name === manifest.other_label, JSON.stringify(marked));
+  }
 
   // Undo one stroke. The page must stop stating its answer to the old drawing
   // at once, and take the usual pause before it states one about the new.
@@ -185,8 +199,266 @@ test('a drawing made with the pointer is recognized, announced, and can be undon
   await page.click('#clear');
   await page.waitForFunction(() => document.getElementById('guess').textContent === 'Draw something…');
   assert.equal(await page.textContent('#announce'), 'Drawing cleared.');
+  assert.equal(await page.isVisible('#empty'), true);
   assert.deepEqual(problems, []);
   await context.close();
+});
+
+test('a stroke taken back with Undo can be put back with Redo, until something new is drawn', async () => {
+  const { context, page, problems } = await open('');
+  await ready(page);
+  const disabled = async () => [
+    await page.getAttribute('#undo', 'aria-disabled'),
+    await page.getAttribute('#redo', 'aria-disabled'),
+  ];
+  assert.deepEqual(await disabled(), ['true', 'true']);
+  await draw(page, drawing.strokes);
+  await settledOn(page, drawing.category);
+  const whole = await headline(page);
+  assert.deepEqual(await disabled(), ['false', 'true']);
+
+  // The last stroke is the one that makes this drawing what it is (see `drawing` above).
+  await page.click('#undo');
+  await page.waitForFunction((text) => document.getElementById('guess').textContent !== text, whole);
+  assert.deepEqual(await disabled(), ['false', 'false']);
+  await page.click('#redo');
+  await settledOn(page, drawing.category);
+  assert.equal(await headline(page), whole);
+  assert.deepEqual(await disabled(), ['false', 'true']);
+
+  // With the keyboard: two back, two forward (the second by Ctrl+Y).
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+Shift+Z');
+  await page.keyboard.press('Control+y');
+  assert.deepEqual(await disabled(), ['false', 'true']);
+  await settledOn(page, drawing.category);
+
+  // A new stroke after an undo is a new history: the stroke taken back is gone.
+  await page.click('#undo');
+  const box = await page.locator('#pad').boundingBox();
+  await page.mouse.move(box.x + 20, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 60, box.y + 30, { steps: 3 });
+  await page.mouse.up();
+  assert.deepEqual(await disabled(), ['false', 'true']);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('"Watch an example" draws a thing on the pad, and the model says what it is', async () => {
+  const { context, page, problems } = await open('');
+  await ready(page);
+  const things = manifest.labels.filter((name) => name !== manifest.other_label);
+  const named = () => page.textContent('#guess strong');
+
+  await page.click('#example');
+  // While it is being drawn the button is out of the way, and nothing is stated as fact.
+  await page.waitForFunction(() => document.getElementById('example').hidden);
+  assert.doesNotMatch(await headline(page), /!$/);
+  await page.waitForFunction(() => /^Th(at’s|ose are) .*!$/.test(document.getElementById('guess').textContent), null, {
+    timeout: 15_000,
+  });
+  const first = await named();
+  assert.ok(things.includes(first), `the page says "${await headline(page)}"`);
+  assert.equal(await page.getAttribute('#undo', 'aria-disabled'), 'false', 'its strokes can be undone like any others');
+
+  // The button is back once the pad is empty, and the next example is another thing.
+  await page.click('#clear');
+  await page.click('#example');
+  await page.waitForFunction(
+    (before) => {
+      const text = document.getElementById('guess').textContent;
+      return /^Th(at’s|ose are) .*!$/.test(text) && !text.includes(before);
+    },
+    first,
+    { timeout: 15_000 },
+  );
+  assert.ok(things.includes(await named()));
+
+  // Drawing over an example that is still being drawn stops it where it is.
+  await page.click('#clear');
+  await page.click('#example');
+  await page.waitForFunction(() => document.getElementById('example').hidden);
+  const box = await page.locator('#pad').boundingBox();
+  await page.mouse.move(box.x + 20, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + 40, { steps: 2 });
+  await page.mouse.up();
+  // Two pictures of the pad, some frames apart, are the same picture.
+  await page.waitForTimeout(300); // "Draw here" has faded
+  const picture = () => page.locator('.canvas-wrap').screenshot();
+  const stopped = await picture();
+  await page.waitForTimeout(400);
+  assert.ok(stopped.equals(await picture()), 'the example went on drawing');
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('with less motion asked for, an example is there at once', async () => {
+  const context = await browser.newContext({ reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  await page.goto(server.url);
+  await ready(page);
+  await page.click('#example');
+  await page.waitForFunction(() => document.getElementById('undo').getAttribute('aria-disabled') === 'false');
+  // No frame in which the drawing is still growing: what is on the pad now is all of it.
+  await page.waitForTimeout(300); // "Draw here" has faded
+  const atOnce = await page.locator('.canvas-wrap').screenshot();
+  await page.waitForTimeout(300);
+  assert.ok(atOnce.equals(await page.locator('.canvas-wrap').screenshot()));
+  await context.close();
+});
+
+test('a challenge: a thing to draw, a clock that starts with the first stroke, and a result', async () => {
+  const { context, page, problems } = await open('');
+  await ready(page);
+  assert.equal(await page.isHidden('#task'), true);
+
+  // Picked from the list.
+  const chip = page.locator('#labels button', { hasText: new RegExp(`^${drawing.category}$`) });
+  await chip.click();
+  const asked = await page.textContent('#task-text');
+  assert.match(asked, new RegExp(`^Draw (an? )?${drawing.category}$`));
+  assert.equal(await page.textContent('#task-clock'), '0:20');
+  assert.match(await page.textContent('#empty-note'), new RegExp(`^${asked}\\. You have 20 seconds`));
+  assert.match(await page.textContent('#announce'), new RegExp(`^${asked}\\.`));
+  assert.equal(await chip.evaluate((node) => node.classList.contains('target')), true);
+  assert.equal(await page.isHidden('#example'), true, 'no example to copy from');
+  assert.equal(await page.isHidden('#challenge'), true);
+  // The clock has not started: it waits for the pen.
+  await page.waitForTimeout(1200);
+  assert.equal(await page.textContent('#task-clock'), '0:20');
+
+  await draw(page, drawing.strokes);
+  await page.waitForFunction(() => !document.getElementById('task-next').hidden, null, { timeout: 15_000 });
+  assert.match(await page.textContent('#task-text'), /^Got it in \d+\.\d s$/);
+  assert.equal(await page.isHidden('#task-clock'), true);
+  assert.equal(await chip.evaluate((node) => node.classList.contains('done')), true);
+
+  // Next: another thing, on an empty pad.
+  await page.click('#task-next');
+  const next = await page.textContent('#task-text');
+  assert.match(next, /^Draw /);
+  assert.notEqual(next, asked);
+  assert.equal(await page.getAttribute('#undo', 'aria-disabled'), 'true');
+  assert.equal(await page.locator('#labels button.target').count(), 1);
+  assert.equal(await chip.evaluate((node) => node.classList.contains('target')), false);
+
+  // And out.
+  await page.click('#task-stop');
+  assert.equal(await page.isHidden('#task'), true);
+  assert.equal(await page.locator('#labels button.target').count(), 0);
+  assert.equal(await page.isVisible('#challenge'), true);
+  assert.equal(await chip.evaluate((node) => node.classList.contains('done')), true, 'what was drawn stays ticked');
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('a challenge is lost when its twenty seconds are up', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const page = await context.newPage();
+  await page.clock.install(); // the page's clock is the test's to move
+  await page.goto(server.url);
+  await ready(page);
+  await page.click('#challenge');
+  assert.match(await page.textContent('#task-text'), /^Draw /);
+
+  // One short line, which is none of the things, and then the clock is moved on.
+  const box = await page.locator('#pad').boundingBox();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5, { steps: 3 });
+  await page.mouse.up();
+  await page.clock.runFor(8_000);
+  assert.equal(await page.textContent('#task-clock'), '0:12');
+  assert.equal(await page.isHidden('#task-next'), true);
+  await page.clock.runFor(12_500);
+  assert.equal(await page.textContent('#task-text'), 'Time’s up');
+  assert.equal(await page.isVisible('#task-next'), true);
+  assert.match(await page.textContent('#announce'), /^Time’s up\./);
+  assert.equal(await page.locator('#labels button.done').count(), 0);
+  await context.close();
+});
+
+test('the picture the model sees can be shown large', async () => {
+  const { context, page, problems } = await open('');
+  await ready(page);
+  await draw(page, drawing.strokes);
+  await settledOn(page, drawing.category);
+  assert.equal(await page.isHidden('#model-big'), true);
+  await page.click('#see');
+  assert.equal(await page.isVisible('#model-big'), true);
+  const { same, inked, side } = await page.evaluate(() => {
+    const pixels = (id) => [...document.getElementById(id).getContext('2d').getImageData(0, 0, 28, 28).data];
+    const small = pixels('preview');
+    const big = pixels('preview-big');
+    return {
+      same: small.every((value, i) => value === big[i]),
+      inked: small.filter((value, i) => i % 4 === 0 && value > 127).length,
+      side: document.getElementById('preview-big').getBoundingClientRect().width,
+    };
+  });
+  assert.ok(same, 'the large picture is the small one');
+  assert.ok(inked > 20, `${inked} pixels of the drawing in it`);
+  assert.ok(side >= 200, `it is ${side} pixels wide`);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.isHidden('#model-big'), true);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('the buttons under the pad fit it at every size, as names or as icons', async () => {
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 390, height: 844 },
+    { width: 320, height: 568 },
+    { width: 568, height: 320 },
+  ]) {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    await page.goto(server.url);
+    await ready(page);
+    const at = `at ${viewport.width}x${viewport.height}`;
+    const { room, needed, buttons } = await page.evaluate(() => {
+      const controls = document.querySelector('.controls');
+      return {
+        room: controls.clientWidth,
+        needed: controls.scrollWidth,
+        buttons: [...controls.querySelectorAll('button')].map((button) => {
+          const box = button.getBoundingClientRect();
+          return [button.id, Math.round(box.width), Math.round(box.height)];
+        }),
+      };
+    });
+    assert.ok(needed <= room, `the controls need ${needed} of ${room} pixels ${at}`);
+    for (const [id, width, height] of buttons) {
+      assert.ok(width >= 44 && height >= 44, `#${id} is ${width}x${height} ${at}`);
+    }
+    // Whichever is shown, each button still has its name for a screen reader.
+    for (const [id, name] of [
+      ['undo', 'Undo'],
+      ['redo', 'Redo'],
+      ['clear', 'Clear'],
+    ]) {
+      assert.equal((await page.textContent(`#${id}`)).trim(), name);
+      const shown = await page.evaluate((button) => {
+        const visible = (node) => node.getBoundingClientRect().width > 2;
+        const element = document.getElementById(button);
+        return [visible(element.querySelector('.icon')), visible(element.querySelector('.label'))];
+      }, id);
+      assert.ok(shown[0] !== shown[1], `#${id} shows its icon and its name: ${shown} ${at}`);
+    }
+    // The challenge's bar fits the pad too, with its longest sentence in it.
+    await page.locator('#labels button', { hasText: 'ice cream' }).click();
+    const bar = await page.evaluate(() => {
+      const task = document.getElementById('task');
+      const text = document.getElementById('task-text');
+      return { room: task.clientWidth, needed: task.scrollWidth, cut: text.scrollWidth > text.clientWidth };
+    });
+    assert.ok(bar.needed <= bar.room && !bar.cut, `the challenge's bar ${JSON.stringify(bar)} ${at}`);
+    await context.close();
+  }
 });
 
 test('a second visit works without a network', async () => {
@@ -199,6 +471,10 @@ test('a second visit works without a network', async () => {
   await ready(page);
   await draw(page, drawing.strokes);
   await settledOn(page, drawing.category);
+  // The examples were never asked for on the first visit, and are there all the same.
+  await page.click('#clear');
+  await page.click('#example');
+  await page.waitForFunction(() => document.getElementById('undo').getAttribute('aria-disabled') === 'false');
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -269,7 +545,8 @@ test('a model file that is not the one model.json describes is refused, and load
   assert.equal(await headline(page), 'The model didn’t load.');
   assert.match(await page.textContent('#status'), /does not match its description/);
   assert.equal(served(), 2, 'both files were fetched a second time, past the caches, before giving up');
-  assert.equal(await page.isHidden('#bars'), true, 'no empty bars where the reason is');
+  assert.equal(await page.isHidden('#bars'), true);
+  assert.equal(await page.isHidden('#empty'), true, 'nothing between the pad and the reason');
   const button = await page.locator('#retry').boundingBox();
   assert.ok(button.y + button.height <= 568, `"Try again" ends at ${button.y + button.height}, below the first screen`);
 
@@ -277,7 +554,7 @@ test('a model file that is not the one model.json describes is refused, and load
   await page.click('#retry');
   await ready(page);
   assert.equal(await page.isHidden('#retry'), true);
-  assert.equal(await page.isVisible('#bars'), true);
+  assert.equal(await page.isVisible('#empty'), true);
   await draw(page, drawing.strokes);
   await settledOn(page, drawing.category);
   await context.close();
@@ -351,7 +628,7 @@ test('a headline too long for its line is set smaller, not cut off, and the pad 
       });
     const before = await measure();
     assert.equal(await page.textContent('#vocab-title'), 'It knows 30 things');
-    assert.equal(await page.locator('#labels li', { hasText: longName }).count(), 1, 'the list is the model’s own');
+    assert.equal(await page.locator('#labels button', { hasText: longName }).count(), 1, 'the list is the model’s own');
 
     await draw(page, drawing.strokes);
     await settledOn(page, longName);

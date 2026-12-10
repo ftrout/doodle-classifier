@@ -2,13 +2,15 @@
 // network. The network is computed by this page's own code (net.js, run by
 // engine.js); there is no machine-learning runtime to download.
 
+import { CHALLENGE_SECONDS, clockText, createChallenge, pickTarget } from './challenge.js';
 import { createEngine } from './engine.js';
 import { MANIFEST_FORMAT } from './net.js';
-import { headline } from './phrasing.js';
+import { headline, request } from './phrasing.js';
 import { SIDE, softmax, topK } from './preprocess.js';
 import { createSteadyGuess } from './steady.js';
 
 const MANIFEST_URL = 'model/model.json';
+const EXAMPLES_URL = 'examples.json';
 const TOP_K = 5;
 
 async function fetchOk(url, cache = 'default') {
@@ -65,16 +67,30 @@ const labelsList = document.getElementById('labels');
 const vocabTitle = document.getElementById('vocab-title');
 const clearButton = document.getElementById('clear');
 const undoButton = document.getElementById('undo');
+const redoButton = document.getElementById('redo');
 const retryButton = document.getElementById('retry');
+const exampleButton = document.getElementById('example');
+const emptyPanel = document.getElementById('empty');
+const emptyNote = document.getElementById('empty-note');
+const challengeButton = document.getElementById('challenge');
+const task = document.getElementById('task');
+const taskText = document.getElementById('task-text');
+const taskClock = document.getElementById('task-clock');
+const taskNext = document.getElementById('task-next');
+const taskStop = document.getElementById('task-stop');
 
 const ctx = pad.getContext('2d');
 const previewCtx = preview.getContext('2d');
+const previewBigCtx = document.getElementById('preview-big').getContext('2d');
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 // Strokes are stored as fractions of the pad size ([[xs], [ys]] per stroke) so a
 // resize or rotation can redraw them. The model input does not depend on the
 // coordinate system: preprocess.js normalizes position and scale.
 let strokes = [];
+let undone = []; // strokes taken back with Undo, for Redo to put back
 let activePointer = null;
+let example = null; // the example being drawn on the pad right now, if one is (see watchExample)
 let engine = null; // runs the model, once it has loaded (engine.js)
 let labels = [];
 let otherIndex = -1; // the model's "something else" output, if it has one
@@ -157,7 +173,9 @@ function drawingChanged() {
   hint.classList.toggle('hidden', !empty);
   // aria-disabled rather than disabled: a disabled button would drop keyboard focus.
   setAttribute(undoButton, 'aria-disabled', String(empty));
+  setAttribute(redoButton, 'aria-disabled', String(undone.length === 0));
   setAttribute(clearButton, 'aria-disabled', String(empty));
+  showExampleButton();
   dirty = true;
   requestTick();
 }
@@ -165,6 +183,8 @@ function drawingChanged() {
 pad.addEventListener('pointerdown', (event) => {
   if (activePointer !== null || (event.pointerType === 'mouse' && event.button !== 0)) return;
   event.preventDefault();
+  stopExample();
+  undone = []; // a new stroke is a new history
   activePointer = event.pointerId;
   try {
     pad.setPointerCapture(event.pointerId); // keep receiving moves if the finger leaves the pad
@@ -175,6 +195,7 @@ pad.addEventListener('pointerdown', (event) => {
   addPoint(event, pad.getBoundingClientRect());
   applyPen();
   drawStroke(strokes[strokes.length - 1]);
+  penTouched();
   drawingChanged();
 });
 
@@ -217,7 +238,9 @@ pad.addEventListener('contextmenu', (event) => event.preventDefault());
 
 function clearDrawing() {
   if (strokes.length === 0) return;
+  stopExample();
   strokes = [];
+  undone = [];
   activePointer = null;
   redraw();
   drawingChanged();
@@ -226,20 +249,32 @@ function clearDrawing() {
 
 function undoStroke() {
   if (activePointer !== null || strokes.length === 0) return;
-  strokes.pop();
+  stopExample();
+  undone.push(strokes.pop());
   redraw();
   drawingChanged();
   if (strokes.length === 0) announce('Drawing cleared.');
 }
 
+function redoStroke() {
+  if (activePointer !== null || undone.length === 0) return;
+  strokes.push(undone.pop());
+  redraw();
+  drawingChanged();
+}
+
 clearButton.addEventListener('click', clearDrawing);
 undoButton.addEventListener('click', undoStroke);
+redoButton.addEventListener('click', redoStroke);
 document.addEventListener('keydown', (event) => {
   const modifier = event.metaKey || event.ctrlKey;
-  if (modifier && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z') {
-    event.preventDefault();
-    undoStroke();
-  }
+  if (!modifier || event.altKey) return;
+  const key = event.key.toLowerCase();
+  // Ctrl+Z takes a stroke back; Ctrl+Shift+Z, or Ctrl+Y, puts it back.
+  if (key !== 'z' && !(key === 'y' && !event.shiftKey)) return;
+  event.preventDefault();
+  if (key === 'z' && !event.shiftKey) undoStroke();
+  else redoStroke();
 });
 
 new ResizeObserver(resizePad).observe(pad);
@@ -277,7 +312,7 @@ function buildBars() {
     value.className = 'bar-value';
     row.append(label, track, value);
     barsList.append(row);
-    barRows.push({ label, fill, value, width: '' });
+    barRows.push({ row, label, fill, value, width: '', other: false });
   }
   showBars(null);
 }
@@ -289,23 +324,37 @@ const chips = new Map(); // label index -> chip
 // knows other things gets a list of its own.
 function buildChips() {
   const drawable = labels.map((name, index) => ({ name, index })).filter(({ index }) => index !== otherIndex);
-  const listed = [...labelsList.children];
+  let listed = [...labelsList.querySelectorAll('button')];
   const same = listed.length === drawable.length && listed.every((chip, i) => chip.textContent === drawable[i].name);
   if (!same) {
+    listed = drawable.map(({ name }) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.textContent = name;
+      return chip;
+    });
     labelsList.replaceChildren(
-      ...drawable.map(({ name }) => {
-        const chip = document.createElement('li');
-        chip.textContent = name;
-        return chip;
+      ...listed.map((chip) => {
+        const item = document.createElement('li');
+        item.append(chip);
+        return item;
       }),
     );
   }
   chips.clear();
   drawable.forEach(({ index }, i) => {
-    chips.set(index, labelsList.children[i]);
+    chips.set(index, listed[i]);
   });
   setText(vocabTitle, `It knows ${chips.size} things`);
 }
+
+// Pressing a thing is a challenge to draw it.
+labelsList.addEventListener('click', (event) => {
+  const pressed = event.target.closest('button');
+  for (const [index, chip] of chips) {
+    if (chip === pressed) startChallenge(index);
+  }
+});
 
 function showBars(top) {
   barRows.forEach((row, i) => {
@@ -318,7 +367,24 @@ function showBars(top) {
       row.width = width;
       row.fill.style.width = width;
     }
+    // "something else" is not one of the things, and is shown apart from them.
+    const other = entry !== undefined && entry.index === otherIndex;
+    if (row.other !== other) {
+      row.other = other;
+      row.row.classList.toggle('other', other);
+    }
   });
+}
+
+// Under the pad are the bars, or, while there is no drawing to guess at, a
+// line on what will be there ('empty'). Neither when the model did not load.
+let resultsShown = 'empty';
+
+function showResults(what) {
+  if (resultsShown === what) return;
+  resultsShown = what;
+  barsList.hidden = what !== 'bars';
+  emptyPanel.hidden = what !== 'empty';
 }
 
 let highlighted = null;
@@ -399,6 +465,7 @@ function showModelInput(input) {
     pixels[i * 4 + 3] = 255;
   }
   previewCtx.putImageData(previewImage, 0, 0);
+  previewBigCtx.putImageData(previewImage, 0, 0); // the same picture, for the large view
 }
 
 async function predict() {
@@ -432,13 +499,18 @@ function render(now) {
   if (raw === null) {
     steady.reset();
     showBars(null);
+    showResults('empty');
     highlightChip(null);
     showHeadline('Draw something…', '', '');
     return false;
   }
-  const view = steady.update(raw, now, activePointer !== null);
+  // An example being drawn counts as a pen on the pad: no guess is stated before it is done.
+  const view = steady.update(raw, now, activePointer !== null || example !== null);
   showBars(topK(view.probabilities, TOP_K));
+  showResults('bars');
   highlightChip(view.top);
+  const outcome = challenge.guess(performance.now(), view.top, view.probabilities[view.top]);
+  if (outcome) challengeEnded(outcome);
 
   const name = labels[view.top];
   const {
@@ -484,6 +556,216 @@ function tick(now) {
   if (render(now) || (dirty && engine)) requestTick();
 }
 
+// -------------------------------------------------------------- challenge ---
+
+// The page names a thing and gives twenty seconds to draw it so that the
+// model sees it. The rules are in challenge.js; this shows what they say.
+const challenge = createChallenge();
+const drawn = new Set(); // the things drawn in a challenge, by label index
+let clock = null; // moves the clock while a challenge runs
+let targetChip = null;
+const EMPTY_NOTE = emptyNote.textContent;
+
+function showChallenge() {
+  const { state, target } = challenge;
+  const on = state !== 'off';
+  const over = state === 'won' || state === 'lost';
+  const asked = on ? request(labels[target]) : '';
+  task.hidden = !on;
+  task.classList.toggle('won', state === 'won');
+  taskClock.hidden = over;
+  taskNext.hidden = !over;
+  if (state === 'won') setText(taskText, `Got it in ${(challenge.took / 1000).toFixed(1)} s`);
+  else if (state === 'lost') setText(taskText, 'Time’s up');
+  else setText(taskText, asked);
+  if (on && !over) setText(taskClock, clockText(challenge.secondsLeft(performance.now())));
+
+  const chip = on ? (chips.get(target) ?? null) : null;
+  if (chip !== targetChip) {
+    targetChip?.classList.remove('target');
+    chip?.classList.add('target');
+    targetChip = chip;
+  }
+  // Where the bars will be, while the pad is still empty.
+  setText(
+    emptyNote,
+    on && !over ? `${asked}. You have ${CHALLENGE_SECONDS} seconds, from your first stroke.` : EMPTY_NOTE,
+  );
+  challengeButton.hidden = on;
+  setAttribute(challengeButton, 'aria-disabled', String(!engine)); // nothing to challenge with yet
+  showExampleButton();
+}
+
+function stopClock() {
+  clearInterval(clock);
+  clock = null;
+}
+
+function startChallenge(index) {
+  if (!engine || !chips.has(index)) return;
+  stopExample();
+  stopClock();
+  strokes = [];
+  undone = [];
+  activePointer = null;
+  redraw();
+  challenge.start(index);
+  showChallenge();
+  drawingChanged();
+  announce(`${request(labels[index])}. You have ${CHALLENGE_SECONDS} seconds, from your first stroke.`);
+  // A thing picked from the list, further down a phone's page, leaves the pad out of sight.
+  const box = pad.getBoundingClientRect();
+  if (box.top < 0 || box.bottom > window.innerHeight) {
+    pad.scrollIntoView({ block: 'center', behavior: calm.matches ? 'auto' : 'smooth' });
+  }
+}
+
+function nextChallenge() {
+  startChallenge(pickTarget([...chips.keys()], drawn, challenge.target));
+}
+
+function endChallenge() {
+  stopClock();
+  challenge.stop();
+  showChallenge();
+}
+
+// The clock starts with the first stroke.
+function penTouched() {
+  if (challenge.state !== 'ready') return;
+  challenge.penDown(performance.now());
+  clock = setInterval(() => {
+    const now = performance.now();
+    if (challenge.tick(now)) challengeEnded('lost');
+    else setText(taskClock, clockText(challenge.secondsLeft(now)));
+  }, 200);
+  showChallenge();
+}
+
+function challengeEnded(outcome) {
+  stopClock();
+  const { target } = challenge;
+  const name = labels[target];
+  if (outcome === 'won') {
+    drawn.add(target);
+    chips.get(target)?.classList.add('done');
+    announce(`Got it! The model saw ${name} in ${(challenge.took / 1000).toFixed(1)} seconds.`);
+  } else {
+    announce(`Time’s up. The model did not see ${name}.`);
+  }
+  showChallenge();
+}
+
+challengeButton.addEventListener('click', nextChallenge);
+taskNext.addEventListener('click', nextChallenge);
+taskStop.addEventListener('click', endChallenge);
+
+// ---------------------------------------------------------------- example ---
+
+// "Watch an example" draws one of the things on the pad, stroke by stroke, as
+// a hand would, and the model guesses along. It shows what the page does to
+// someone who has not drawn yet, or cannot. The drawings are real ones from
+// the dataset (examples.json, written by tools/examples.mjs).
+let examples = null; // the drawings, once they have been asked for
+let lastExample = '';
+const EXAMPLE_MARGIN = 0.15; // of the pad, around the drawing
+
+function showExampleButton() {
+  exampleButton.hidden = !engine || strokes.length > 0 || example !== null || challenge.state !== 'off';
+}
+
+function stopExample() {
+  if (!example) return;
+  cancelAnimationFrame(example.frame);
+  example = null; // what has been drawn so far stays, as strokes like any other
+}
+
+async function watchExample() {
+  if (example || strokes.length > 0) return;
+  try {
+    examples ??= (await (await fetchOk(EXAMPLES_URL)).json()).drawings.filter(({ category }) =>
+      chips.has(labels.indexOf(category)),
+    );
+  } catch (error) {
+    console.warn('The examples could not be loaded:', error);
+    examples = null;
+    return;
+  }
+  // The answer may have taken a while: the pad may be in use by now.
+  if (example || strokes.length > 0 || challenge.state !== 'off' || examples.length === 0) return;
+  const others = examples.filter(({ category }) => category !== lastExample);
+  const picked = (others.length ? others : examples)[Math.floor(Math.random() * (others.length || examples.length))];
+  lastExample = picked.category;
+  playExample(picked.strokes);
+}
+
+// Dataset strokes ([[xs], [ys]] in a 0..255 square) as points on the pad, the drawing centred.
+function examplePaths(drawing) {
+  let width = 0;
+  let height = 0;
+  for (const [xs, ys] of drawing) {
+    width = Math.max(width, ...xs);
+    height = Math.max(height, ...ys);
+  }
+  const scale = (1 - 2 * EXAMPLE_MARGIN) / 255;
+  const left = EXAMPLE_MARGIN + ((255 - width) * scale) / 2;
+  const top = EXAMPLE_MARGIN + ((255 - height) * scale) / 2;
+  return drawing.map(([xs, ys]) => xs.map((x, i) => [left + x * scale, top + ys[i] * scale]));
+}
+
+const distance = ([ax, ay], [bx, by]) => Math.hypot(bx - ax, by - ay);
+
+// The strokes as they are once the pen has travelled `travelled` along `paths`.
+function drawnSoFar(paths, travelled) {
+  const partial = [];
+  let left = travelled;
+  for (const path of paths) {
+    const xs = [path[0][0]];
+    const ys = [path[0][1]];
+    partial.push([xs, ys]);
+    for (let i = 1; i < path.length; i++) {
+      const step = distance(path[i - 1], path[i]);
+      if (step > left) {
+        // The pen is part of the way along this line.
+        const part = left / step;
+        xs.push(path[i - 1][0] + (path[i][0] - path[i - 1][0]) * part);
+        ys.push(path[i - 1][1] + (path[i][1] - path[i - 1][1]) * part);
+        return partial;
+      }
+      left -= step;
+      xs.push(path[i][0]);
+      ys.push(path[i][1]);
+    }
+  }
+  return partial;
+}
+
+function playExample(drawing) {
+  const paths = examplePaths(drawing);
+  let length = 0;
+  for (const path of paths) for (let i = 1; i < path.length; i++) length += distance(path[i - 1], path[i]);
+  // Longer for a drawing of many strokes, never long; at once for someone who asked for less motion.
+  const duration = calm.matches ? 0 : Math.min(3200, 1000 + 220 * paths.length);
+  const started = performance.now();
+  undone = [];
+  example = { frame: 0 };
+  const step = () => {
+    const done = duration === 0 ? 1 : Math.min(1, (performance.now() - started) / duration);
+    strokes = drawnSoFar(paths, done * length);
+    if (done === 1) {
+      example = null;
+      predictAfter = 0; // the finished drawing is classified at once
+    } else {
+      example.frame = requestAnimationFrame(step);
+    }
+    redraw();
+    drawingChanged();
+  };
+  step();
+}
+
+exampleButton.addEventListener('click', watchExample);
+
 // ------------------------------------------------------------------ start ---
 
 let barsBuilt = false;
@@ -496,7 +778,7 @@ async function start() {
   showModelInput(null);
   loading.hidden = false;
   retryButton.hidden = true;
-  barsList.hidden = false;
+  showResults('empty');
   status.classList.remove('error');
   // Drawing works while the model loads; say so when the download is a slow one.
   const slow = setTimeout(() => {
@@ -521,6 +803,7 @@ async function start() {
     readyMessage = `Model ready in ${took} ms. Runs on your device.`;
     status.textContent = readyMessage;
     dirty = strokes.length > 0; // classify anything drawn while loading
+    showChallenge(); // the challenge and the example can be offered now
     requestTick();
     keepForOffline();
   } catch (error) {
@@ -528,9 +811,9 @@ async function start() {
     sayHeadline('The model didn’t load.');
     status.textContent = error.message;
     status.classList.add('error');
-    // The empty bars make way for the reason and the button, which on a small
-    // phone would otherwise be below the first screen.
-    barsList.hidden = true;
+    // What is under the pad makes way for the reason and the button, which on
+    // a small phone would otherwise be below the first screen.
+    showResults('none');
     retryButton.hidden = false;
   } finally {
     clearTimeout(slow);
@@ -553,6 +836,8 @@ retryButton.addEventListener('click', () => {
 // has been fetched, so it is told what this page loaded and takes those files
 // from the browser's cache. worker.js is added in case the browser's list
 // leaves a worker's script out; what the worker imports, this page imports too.
+// The examples are added because the page only asks for them when someone
+// wants to watch one, which may be the first time without a network.
 async function keepForOffline() {
   if (!('serviceWorker' in navigator)) return;
   try {
@@ -560,7 +845,8 @@ async function keepForOffline() {
     const registration = await navigator.serviceWorker.ready;
     const loaded = performance.getEntriesByType('resource').map((entry) => entry.name);
     const worker = new URL('worker.js', import.meta.url).href;
-    const urls = [...new Set([location.href.split('#')[0], worker, ...loaded])].filter((url) =>
+    const examplesFile = new URL(EXAMPLES_URL, location.href).href;
+    const urls = [...new Set([location.href.split('#')[0], worker, examplesFile, ...loaded])].filter((url) =>
       url.startsWith(location.origin),
     );
     const kept = new Promise((resolve) => {

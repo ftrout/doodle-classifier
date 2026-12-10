@@ -4,7 +4,7 @@
 
 **Video tutorial: <https://youtu.be/AOCCOJv2NfI>**
 
-Draw a doodle and a small neural network guesses what it is, live, with confidence bars. Everything runs in your browser, in the page's own JavaScript: there is no backend and no machine-learning library, the drawing never leaves the page, and after the first visit the page works offline.
+Draw a doodle and a small neural network guesses what it is, live, with confidence bars. Everything runs in your browser, in the page's own JavaScript: there is no backend and no machine-learning library, the drawing never leaves the page, and after the first visit the page works offline (it can be installed as an app). The page can also challenge you to draw one of its things against a clock, or draw one itself for you to watch.
 
 ![Doodle Classifier demo: a drawn cat recognized as "cat"](docs/screenshot.jpg)
 
@@ -14,7 +14,7 @@ Draw a doodle and a small neural network guesses what it is, live, with confiden
 | Model | 3-layer CNN, 174,847 parameters |
 | Test accuracy | **91.93%** top-1 for the shipped model (95% interval 91.62 to 92.24; top-5 97.74%) |
 | Model file | **173 KB** of 8-bit weights (682 KB as float32) |
-| Runtime | none: the forward pass is under 200 lines of JavaScript in the page. A first visit downloads about 185 KB in all, compressed |
+| Runtime | none: the forward pass is under 200 lines of JavaScript in the page. A first visit downloads about 195 KB in all, compressed |
 | Training | 26 minutes on 4 CPU threads, no GPU |
 
 ## How it works
@@ -35,7 +35,7 @@ Quick, Draw! strokes ─┘     train.py          export.py                  doc
 
 ### No runtime
 
-Earlier versions of this page ran the model with [ONNX Runtime Web](https://onnxruntime.ai/docs/tutorials/web/): a 15 MB WebAssembly runtime (about 4 MB compressed) to run a 190 KB model. But this network is three 3x3 convolutions, two max-poolings, an average and one matrix product, and that is under 200 lines of JavaScript. So the page now computes it itself, and a first visit downloads about 185 KB in all (compressed, as GitHub Pages sends it): the page, its scripts and the weights.
+Earlier versions of this page ran the model with [ONNX Runtime Web](https://onnxruntime.ai/docs/tutorials/web/): a 15 MB WebAssembly runtime (about 4 MB compressed) to run a 190 KB model. But this network is three 3x3 convolutions, two max-poolings, an average and one matrix product, and that is under 200 lines of JavaScript. So the page now computes it itself, and a first visit downloads about 195 KB in all (compressed, as GitHub Pages sends it): the page, its scripts and the weights.
 
 `docs/net.js` computes each convolution from the input's side: every input value is added, times its weights, to the nine output positions it reaches, and a value of zero is skipped. A doodle is mostly zeros (the black background at first, and after each ReLU every feature that did not fire), so about half of the multiplications are never done.
 
@@ -84,6 +84,17 @@ Two things work on this. Training on unfinished drawings (step 2 above) makes th
 Measured by replaying 1,500 real drawings at the speed they were drawn (`tools/probe.mjs`, see [Results](#what-a-visitor-experiences)), a wrong answer is now stated as fact in 3.0% of drawings, and the headline changes 6 times per drawing instead of 19. The price is that the final "That’s a …!" arrives 0.8 s after the last stroke.
 
 Of the two, `steady.js` does most of the work a visitor sees. With it, the network trained on finished drawings only states a wrong answer in 4.5% of drawings, which 1,500 drawings cannot tell apart from 3.0%. What the unfinished drawings buy is a model that needs less covering for: fewer wrong statements before the page's patience is applied, at the cost of a raw output that crosses the wording thresholds more often (19 changes per drawing against 11).
+
+### A challenge, an example, a closer look
+
+The page is more than a pad and five bars:
+
+- **A challenge.** Press one of the 30 things, or **Challenge me** for one picked at random, and the page asks for it: "Draw a bicycle". The clock starts with the first stroke and gives twenty seconds. The challenge is won the moment the thing is the model's top guess at 50% or more, measured on the steadied guess described above, so that one lucky frame is not enough and nobody has to stop drawing and wait. Things drawn this way are ticked in the list, and **Next** asks for one that is not. The rules are a small state machine with no page and no timer in it (`docs/challenge.js`), tested on their own.
+- **An example.** On an empty pad, **Watch an example** draws one of the things stroke by stroke, as a hand would, while the model guesses along. It shows what the page does to someone who has not drawn yet, and to someone who cannot draw with a pointer at all. The drawings are real ones from the dataset, one per thing: of the fixture's five, the one the shipped model is surest of (`docs/examples.json`, written by `npm run examples`; a test fails if the model stops recognizing any of them). With reduced motion asked for, the drawing appears at once.
+- **Undo and Redo**, with Ctrl+Z and Ctrl+Shift+Z (or Ctrl+Y). Where the pad is too small for three names, the buttons show icons.
+- **What the model sees.** The small picture beside the buttons is the 28x28 input itself. Pressing it shows it large.
+- **Before the first stroke** there are no bars, only a line saying what will be there. And "something else" is drawn apart from the things in the bars: it is not one of them.
+- **Installable.** `docs/manifest.webmanifest` and three icons (`npm run icons` draws them from the favicon) let a phone or computer install the page as an app. Offline use was already there.
 
 ### Knowing what it doesn't know
 
@@ -223,13 +234,13 @@ Training took 26 minutes on the four CPU threads of the cloud machine this model
 
 `evaluate` measures the exported weights (with the NumPy forward pass the page's JavaScript is tested against), not the checkpoint, and refuses to run if `docs/model/` was exported from a different checkpoint, so the numbers in `reports/` are always those of the file the page loads.
 
-To change what the model recognizes, edit [`categories.txt`](categories.txt) (any of the dataset's [345 category names](all_categories.txt), spelled and capitalized as they are there; the download stops with the offending names otherwise), run `python -m doodle.make_fixture` to rebuild the test fixture, and repeat the steps above (the export stops and says so if the fixture was made for other classes). The page takes its list of things, and how many there are, from the exported `model.json`; bring the copy of that list in `docs/index.html` up to date as well (it is what the page shows before the model has arrived, and `npm test` fails while the two differ). Seeds are fixed, so a re-run on the same machine reproduces the same split and, on the same hardware and library versions, the same numbers.
+To change what the model recognizes, edit [`categories.txt`](categories.txt) (any of the dataset's [345 category names](all_categories.txt), spelled and capitalized as they are there; the download stops with the offending names otherwise), run `python -m doodle.make_fixture` to rebuild the test fixture, repeat the steps above, and run `npm run examples` to pick the page's example drawings again (the export stops and says so if the fixture was made for other classes). The page takes its list of things, and how many there are, from the exported `model.json`; bring the copy of that list in `docs/index.html` up to date as well (it is what the page shows before the model has arrived, and `npm test` fails while the two differ). Seeds are fixed, so a re-run on the same machine reproduces the same split and, on the same hardware and library versions, the same numbers.
 
 ## Tests
 
 ```bash
 npm ci                 # dev-only: Playwright and Biome (install scripts are off, see .npmrc)
-npm test               # forward pass, preprocessing parity, headline wording, guess steadying and page integrity
+npm test               # forward pass, preprocessing parity, wording, guess steadying, challenge rules, examples and page integrity
 npm run lint           # Biome: lint and formatting of the JavaScript
 
 npx playwright install chromium
@@ -242,7 +253,7 @@ python -m unittest discover -s tests/py   # no network or dataset needed
 
 The JS tests need Node 22 or newer. Of the packages in `requirements.txt`, the Python tests need only NumPy; those that exercise training and export code are skipped when PyTorch is not installed.
 
-The browser tests open the demo and `selftest.html` in Chromium and fail on any console error or failed request. They draw a dataset drawing with the pointer and check that it is recognized and announced, that Undo makes the page take its answer back, that a first visit downloads under 300 KB, that a second visit works with the network switched off, that the model gives the same answers in a worker and without one, that what an earlier version kept for ONNX Runtime is deleted, that a model file which does not match `model.json` is refused and can be retried (with the reason and the button on the first screen of a small phone), that a pen which leaves the pad does not change what the model is shown, that a headline too long for its line is set smaller rather than cut off, that nothing on the page moves while it loads, and that a 6,000-point scribble does not stop the page from keeping up with the pen.
+The browser tests open the demo and `selftest.html` in Chromium and fail on any console error or failed request. They draw a dataset drawing with the pointer and check that it is recognized and announced, that Undo makes the page take its answer back and Redo brings the drawing back, that an example is drawn on the pad and named by the model (and stops where it is when someone draws over it), that a challenge waits for the first stroke, is won by drawing the thing and lost after twenty seconds on the page's clock, that the model's view can be shown large, that the buttons fit under the pad at every size, that a first visit downloads under 300 KB, that a second visit works with the network switched off (examples included), that the model gives the same answers in a worker and without one, that what an earlier version kept for ONNX Runtime is deleted, that a model file which does not match `model.json` is refused and can be retried (with the reason and the button on the first screen of a small phone), that a pen which leaves the pad does not change what the model is shown, that a headline too long for its line is set smaller rather than cut off, that nothing on the page moves while it loads, and that a 6,000-point scribble does not stop the page from keeping up with the pen.
 
 `python -m doodle.export` runs the parity check against PyTorch as part of every export. The GitHub Actions workflow in [`.github/workflows/smoke.yml`](.github/workflows/smoke.yml) runs the linters, the JS tests against the committed model, the browser tests and the Python unit tests, then renders a few unfinished drawings, trains for one epoch on a tiny subset, exports, checks parity, evaluates, and runs the JS tests again against that fresh model.
 
@@ -272,7 +283,7 @@ python -m doodle.train --seed 2 --out checkpoints/seed2.pt
 python -m doodle.seeds checkpoints/model.pt checkpoints/seed1.pt checkpoints/seed2.pt   # writes reports/seeds.json
 ```
 
-`npm run screenshots` redraws `docs/screenshot.jpg` and `docs/social.jpg` from the page as it is now.
+`npm run screenshots` redraws `docs/screenshot.jpg` and `docs/social.jpg` from the page as it is now, `npm run examples` writes `docs/examples.json`, and `npm run icons` draws the app icons.
 
 ## Repository layout
 
@@ -281,7 +292,8 @@ categories.txt        the 30 class names; line order is the class index
 all_categories.txt    the dataset's 345 category names (the rest feed "something else")
 doodle/               Python: download, partials, train, export, evaluate, seeds, reference rasterizer and forward pass
 docs/                 the static demo (GitHub Pages root)
-  app.js              the page: drawing, loading and checking the model, the prediction loop
+  app.js              the page: drawing, loading and checking the model, the prediction loop, challenge and example
+  challenge.js        the rules of the challenge: a thing to draw, twenty seconds, won or lost
   net.js              the network's forward pass, shared by the page and the tests
   engine.js           runs net.js in a worker, or on the page where there cannot be one
   worker.js           the worker: strokes in, model input and outputs back
@@ -289,11 +301,15 @@ docs/                 the static demo (GitHub Pages root)
   steady.js           smooths the live guess and decides when it has settled
   phrasing.js         wording of the headline guess
   sw.js               service worker: keeps the page and the model for later visits and offline
+  examples.json       one dataset drawing of each thing, for "Watch an example"
+  manifest.webmanifest, icon-*.png   what a phone or computer needs to install the page as an app
   model/              shipped weights, model.json (layers, labels, calibration, hash) and the parity fixture
 reports/              metrics and figures from the last full run
 tests/                Node tests (js/), browser tests (browser/), Python unit tests (py/), the stroke/bitmap fixture
 tools/probe.mjs       replays timed drawings through the page's code
 tools/screenshots.mjs redraws the README and social images from the live page
+tools/examples.mjs    picks the example drawings from the fixture (the ones the model is surest of)
+tools/icons.mjs       draws the app icons from docs/favicon.svg
 ```
 
 ## Limitations
@@ -301,6 +317,8 @@ tools/screenshots.mjs redraws the README and social images from the live page
 - "Something else" catches 57% of the drawings it should, and 46% for categories it was never shown. The rest still get the nearest known class, usually hedged, sometimes not: a plain circle is a moon as far as the model is concerned, and the letter A is a house. More data did not visibly help: the previous version of this model was trained on a third as many drawings of other categories (320 per category instead of 1,000) and caught the same 57% of these test drawings, and re-runs of the current recipe land between 53% and 57%. It looks like a limit of a network this small looking at 28x28 pixels, and of the one point of accuracy the extra output is allowed to cost.
 - Accuracy falls with tilt: 87% at 20° and 72% at 30°, against 91% upright.
 - A guess shown while you are still drawing is about the drawing so far, and can be wrong until the last stroke.
+- A challenge is won when the model sees the thing, not when a person would. A drawing the model mistakes for the thing wins, and a good drawing it does not recognize loses.
+- Drawing needs a pointer. With a keyboard alone the page can be watched (the example) but not drawn on.
 - Training samples the first 40% of each category file; the rest is reserved for measurement or not used.
 - Quick, Draw! includes drawings the original game did not recognize, so some test images are scribbles that no model could label; that puts a ceiling on accuracy.
 - The forward pass is written for this one shape of network and is several times slower than a WebAssembly runtime (see [No runtime](#no-runtime)). Both are fine for a network this small; neither would be for a much larger one.
@@ -308,6 +326,6 @@ tools/screenshots.mjs redraws the README and social images from the live page
 
 ## Attribution and license
 
-Training data and the drawings in `tests/fixtures/` and `docs/model/parity_fixture.json` come from the [Quick, Draw! dataset](https://github.com/googlecreativelab/quickdraw-dataset), made available by Google, Inc. under the [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/) license. The trained model in `docs/model/` is derived from that data, and [`all_categories.txt`](all_categories.txt) is the dataset's category list.
+Training data and the drawings in `tests/fixtures/`, `docs/model/parity_fixture.json` and `docs/examples.json` come from the [Quick, Draw! dataset](https://github.com/googlecreativelab/quickdraw-dataset), made available by Google, Inc. under the [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/) license. The trained model in `docs/model/` is derived from that data, and [`all_categories.txt`](all_categories.txt) is the dataset's category list.
 
 The code in this repository is released under the [MIT License](LICENSE).
