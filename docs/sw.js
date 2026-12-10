@@ -54,14 +54,26 @@ async function keep(cache, request, response) {
 
 async function fromNetwork(cache, request) {
   const response = await fetch(request);
-  // clone() before the body is handed to the page.
-  if (response.ok) await keep(cache, request, response.clone());
+  if (response.ok) {
+    try {
+      await keep(cache, request, response.clone()); // clone() before the body is handed to the page
+    } catch (error) {
+      // A full disk, or storage the browser will not give: the page still gets
+      // what the network sent. Only the copy for later is missing.
+      console.warn('Could not keep a copy for offline use:', error);
+    }
+  }
   return response;
 }
 
 async function respond(request) {
   const url = new URL(request.url);
-  const cache = await caches.open(CACHE);
+  let cache;
+  try {
+    cache = await caches.open(CACHE);
+  } catch {
+    return fetch(request); // no storage at all: as if there were no service worker
+  }
   // "reload" is the page asking for the file past every cache (see downloadModel in app.js).
   if (isVersioned(url) && request.cache !== 'reload') {
     return (await cache.match(request.url)) ?? fromNetwork(cache, request);

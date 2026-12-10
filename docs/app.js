@@ -82,6 +82,19 @@ const taskStop = document.getElementById('task-stop');
 const ctx = pad.getContext('2d');
 const previewCtx = preview.getContext('2d');
 const previewBigCtx = document.getElementById('preview-big').getContext('2d');
+
+// The model's view opens large in a popover. A browser from before popovers
+// (2023 and earlier) has the small picture only, and no button that does nothing.
+const modelBig = document.getElementById('model-big');
+if ('popover' in HTMLElement.prototype) {
+  // It closes on a press anywhere outside it. On a small phone it leaves
+  // little outside, so a press on it closes it as well.
+  modelBig.addEventListener('click', () => modelBig.hidePopover());
+} else {
+  const see = document.getElementById('see');
+  see.disabled = true;
+  see.setAttribute('aria-label', 'What the model sees');
+}
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 // Strokes are stored as fractions of the pad size ([[xs], [ys]] per stroke) so a
@@ -120,10 +133,9 @@ function resizePad() {
   const ratio = window.devicePixelRatio || 1;
   const width = Math.max(1, Math.round(rect.width * ratio));
   const height = Math.max(1, Math.round(rect.height * ratio));
-  if (pad.width !== width || pad.height !== height) {
-    pad.width = width;
-    pad.height = height;
-  }
+  if (pad.width === width && pad.height === height) return;
+  pad.width = width; // which also wipes the canvas
+  pad.height = height;
   redraw();
 }
 
@@ -304,6 +316,26 @@ document.addEventListener('keydown', (event) => {
 });
 
 new ResizeObserver(resizePad).observe(pad);
+
+// A page zoomed where the pad keeps its size, or a window moved to another
+// screen, changes how many of the screen's pixels the pad covers without
+// resizing it, and the drawing would be scaled up and blurred. Zooming resizes
+// the window; a change of screen is seen by the media query.
+window.addEventListener('resize', resizePad);
+
+function watchPixelRatio() {
+  const now = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+  now.addEventListener(
+    'change',
+    () => {
+      resizePad();
+      watchPixelRatio();
+    },
+    { once: true },
+  );
+}
+
+watchPixelRatio();
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   readInkColor();
   redraw();
