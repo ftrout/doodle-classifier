@@ -39,6 +39,7 @@
     <header class="intro">
       <h1>Doodle Classifier</h1>
       <p class="lede">Draw something from the list below. <span class="lede-more">A tiny neural network guesses what it is as you draw, entirely in your browser.</span></p>
+      <noscript><p class="noscript">This demo draws and guesses with JavaScript, which is switched off in this browser.</p></noscript>
     </header>
 
     <div class="headline">
@@ -75,7 +76,40 @@
 
     <section class="vocab" aria-label="Things the model knows">
       <h2 id="vocab-title">It knows 30 things</h2>
-      <ul id="labels" class="chips"></ul>
+      <!-- The same names as model/model.json, here so that the list is on the page
+           from the first paint (tests/js/page.test.mjs compares the two). -->
+      <ul id="labels" class="chips">
+        <li>cat</li>
+        <li>fish</li>
+        <li>bird</li>
+        <li>butterfly</li>
+        <li>octopus</li>
+        <li>snail</li>
+        <li>tree</li>
+        <li>flower</li>
+        <li>mushroom</li>
+        <li>sun</li>
+        <li>moon</li>
+        <li>star</li>
+        <li>cloud</li>
+        <li>lightning</li>
+        <li>apple</li>
+        <li>pizza</li>
+        <li>ice cream</li>
+        <li>car</li>
+        <li>bicycle</li>
+        <li>airplane</li>
+        <li>sailboat</li>
+        <li>house</li>
+        <li>umbrella</li>
+        <li>eyeglasses</li>
+        <li>key</li>
+        <li>scissors</li>
+        <li>guitar</li>
+        <li>light bulb</li>
+        <li>envelope</li>
+        <li>crown</li>
+      </ul>
     </section>
 
     <footer class="about">
