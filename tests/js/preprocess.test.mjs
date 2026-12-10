@@ -3,12 +3,14 @@
 // Real Quick, Draw! drawings go through the same JavaScript the demo ships
 // (docs/preprocess.js) and the same ONNX model, and the results are compared
 // with what Python computed for the official bitmaps (docs/model/parity_fixture.json,
-// written by `python -m doodle.export`).
+// written by `python -m doodle.export`). The model and its labels are the ones
+// named in docs/model/model.json, as on the page.
 //
 //   npm test
 //   DOODLE_MODEL_DIR=build/smoke npm test   # test a different export
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -17,10 +19,10 @@ import { fileURLToPath } from 'node:url';
 import ort from 'onnxruntime-node';
 
 import {
-  SIDE,
   bitmapToInput,
   normalizeStrokes,
   rasterize,
+  SIDE,
   simplifyStroke,
   softmax,
   strokesToInput,
@@ -38,8 +40,9 @@ const MAX_LOGIT_DIFF_BITMAP_PATH = 1e-3; // JS runtime vs Python runtime, identi
 const MIN_TOP1_AGREEMENT_STROKE_PATH = Number(process.env.DOODLE_MIN_STROKE_AGREEMENT ?? 0.95);
 
 const fixture = JSON.parse(await readFile(path.join(modelDir, 'parity_fixture.json'), 'utf8'));
-const labels = JSON.parse(await readFile(path.join(modelDir, 'labels.json'), 'utf8'));
-const session = await ort.InferenceSession.create(path.join(modelDir, 'doodle.onnx'));
+const manifest = JSON.parse(await readFile(path.join(modelDir, 'model.json'), 'utf8'));
+const { labels } = manifest;
+const session = await ort.InferenceSession.create(path.join(modelDir, manifest.file));
 const samples = fixture.samples.map((sample) => ({
   ...sample,
   bitmapBytes: new Uint8Array(Buffer.from(sample.bitmap, 'base64')),
@@ -53,6 +56,18 @@ async function predict(input) {
 
 const argmax = (values) => topK(values, 1)[0].index;
 
+test('model.json describes the model file beside it', async () => {
+  assert.equal(manifest.format, 1);
+  const bytes = await readFile(path.join(modelDir, manifest.file));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), manifest.sha256, 'sha256 of the model file');
+  assert.equal(bytes.length, manifest.size_bytes);
+  assert.ok(manifest.temperature > 0);
+  assert.equal(new Set(labels).size, labels.length, 'labels are distinct');
+  if (manifest.other_label !== null) assert.ok(labels.includes(manifest.other_label));
+  const outputs = await predict(new Float32Array(SIDE * SIDE));
+  assert.equal(outputs.length, labels.length, 'one label per model output');
+});
+
 test('fixture is usable', () => {
   assert.ok(samples.length >= 100, `need at least 100 drawings, have ${samples.length}`);
   assert.equal(labels.length, samples[0].expected_logits.length);
@@ -62,7 +77,8 @@ test('fixture is usable', () => {
 test('polarity and range: black background is 0, ink reaches 1', () => {
   const input = strokesToInput(samples[0].strokes);
   assert.equal(input.length, SIDE * SIDE);
-  let min = Infinity, max = -Infinity;
+  let min = Infinity,
+    max = -Infinity;
   for (const value of input) {
     min = Math.min(min, value);
     max = Math.max(max, value);
@@ -81,7 +97,8 @@ function meanPixelError(rendered, bytes) {
 test('JS rasterizer reproduces the official dataset bitmaps', (t) => {
   // Dataset strokes are already normalized and simplified, so they go straight
   // to the renderer here. This isolates centering, pen width, padding and scale.
-  let total = 0, worst = 0;
+  let total = 0,
+    worst = 0;
   for (const sample of samples) {
     const error = meanPixelError(rasterize(sample.strokes), sample.bitmapBytes);
     total += error;
@@ -97,7 +114,8 @@ test('JS rasterizer reproduces the official dataset bitmaps', (t) => {
 test('the full drawing path (normalize + simplify + render) stays close to the official bitmaps', (t) => {
   // Here the dataset strokes are simplified a second time, which removes a few
   // more points than a live drawing would lose, so the bound is looser.
-  let total = 0, worst = 0;
+  let total = 0,
+    worst = 0;
   for (const sample of samples) {
     const error = meanPixelError(strokesToInput(sample.strokes), sample.bitmapBytes);
     total += error;
@@ -123,7 +141,9 @@ test('Test A: dataset bitmaps through the JS tensor path match Python', async (t
 });
 
 test('Test B: dataset strokes through the full JS drawing path match Python on the official bitmap', async (t) => {
-  let agree = 0, worstProbDiff = 0, correct = 0;
+  let agree = 0,
+    worstProbDiff = 0,
+    correct = 0;
   const disagreements = [];
   for (const sample of samples) {
     const logits = await predict(strokesToInput(sample.strokes));
@@ -131,7 +151,10 @@ test('Test B: dataset strokes through the full JS drawing path match Python on t
     const want = softmax(sample.expected_logits);
     worstProbDiff = Math.max(worstProbDiff, ...got.map((value, i) => Math.abs(value - want[i])));
     if (argmax(logits) === argmax(sample.expected_logits)) agree++;
-    else disagreements.push(`${sample.category} #${sample.row}: js=${labels[argmax(logits)]} python=${labels[argmax(sample.expected_logits)]}`);
+    else
+      disagreements.push(
+        `${sample.category} #${sample.row}: js=${labels[argmax(logits)]} python=${labels[argmax(sample.expected_logits)]}`,
+      );
     if (argmax(logits) === sample.label) correct++;
   }
   const agreement = agree / samples.length;
@@ -157,12 +180,13 @@ test('drawing size and position on the canvas do not change the model input', ()
 test('normalization leaves already-normalized dataset strokes almost untouched', (t) => {
   // The dataset was simplified with the same epsilon and then rounded to
   // integers, so a second pass may drop a few borderline points, but no more.
-  let before = 0, after = 0;
+  let before = 0,
+    after = 0;
   for (const sample of samples) {
     const normalized = normalizeStrokes(sample.strokes);
     assert.equal(normalized.length, sample.strokes.length, 'no stroke may disappear');
-    sample.strokes.forEach(([xs]) => (before += xs.length));
-    normalized.forEach(([xs]) => (after += xs.length));
+    for (const [xs] of sample.strokes) before += xs.length;
+    for (const [xs] of normalized) after += xs.length;
   }
   const dropped = 1 - after / before;
   t.diagnostic(`re-simplifying drops ${(dropped * 100).toFixed(1)}% of ${before} points`);

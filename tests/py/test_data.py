@@ -167,6 +167,121 @@ class DownloadCategoryTest(unittest.TestCase):
             data.download_category("cat", 3, self.data_dir)
 
 
+class BlockStartsTest(unittest.TestCase):
+    def test_one_block_is_the_first_rows(self):
+        self.assertEqual(data.block_starts("cat", 300, 10_000, blocks=1), [(0, 300)])
+
+    def test_blocks_are_spread_over_the_region_without_overlap(self):
+        plan = data.block_starts("cat", 1000, 100_000, blocks=20)
+        self.assertEqual(len(plan), 20)
+        self.assertEqual(sum(count for _, count in plan), 1000)
+        region = int(100_000 * data.BITMAP_REGION)
+        previous_end = 0
+        for index, (first, count) in enumerate(plan):
+            self.assertGreaterEqual(first, previous_end, "blocks are in order and do not overlap")
+            self.assertGreaterEqual(first, index * region // 20, "each block lies in its own stretch of the file")
+            self.assertLessEqual(first + count, (index + 1) * region // 20 + 1)
+            previous_end = first + count
+        self.assertLessEqual(previous_end, region, "nothing is read beyond the region kept for bitmaps")
+        self.assertGreater(plan[-1][0], region * 0.9, "and the last block is near its end")
+
+    def test_the_places_depend_only_on_the_arguments(self):
+        self.assertEqual(data.block_starts("cat", 1000, 100_000, 20), data.block_starts("cat", 1000, 100_000, 20))
+        self.assertNotEqual(data.block_starts("cat", 1000, 100_000, 20), data.block_starts("dog", 1000, 100_000, 20))
+        self.assertNotEqual(
+            data.block_starts("cat", 1000, 100_000, 20, seed=0), data.block_starts("cat", 1000, 100_000, 20, seed=1)
+        )
+
+    def test_rows_that_do_not_divide_evenly_are_all_taken(self):
+        plan = data.block_starts("cat", 1003, 100_000, blocks=20)
+        self.assertEqual(sum(count for _, count in plan), 1003)
+
+    def test_a_small_file_is_taken_from_the_start(self):
+        self.assertEqual(data.block_starts("cat", 500, 600, blocks=20), [(0, 500)])
+        self.assertEqual(data.block_starts("cat", 900, 600, blocks=20), [(0, 600)], "no more rows than there are")
+
+
+class DownloadBlocksTest(unittest.TestCase):
+    ROWS = 4000
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.data_dir = Path(directory.name)
+        # Every pixel of a row holds (row number mod 251), so a saved row says where it came from.
+        numbers = (np.arange(self.ROWS) % 251).astype(np.uint8)
+        buffer = io.BytesIO()
+        np.save(buffer, np.repeat(numbers, data.IMAGE_PIXELS).reshape(self.ROWS, data.IMAGE_PIXELS))
+        self.remote = buffer.getvalue()
+        self.requests = 0
+
+        def fetch_range(url, start, end, retries=6):
+            self.requests += 1
+            return self.remote[start : end + 1]
+
+        patcher = mock.patch.object(data, "fetch_range", fetch_range)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_saves_the_rows_of_the_plan_and_records_it(self):
+        path, rows, available = data.download_category("cat", 200, self.data_dir, blocks=4)
+        self.assertEqual((rows, available), (200, self.ROWS))
+        plan = data.block_starts("cat", 200, self.ROWS, 4)
+        expected = np.concatenate([np.arange(first, first + count) for first, count in plan]) % 251
+        np.testing.assert_array_equal(np.load(path)[:, 0], expected)
+        self.assertEqual(self.requests, 1 + 4, "the header, then one request per block")
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["cat.npy", "cat.rows.json"])
+
+    def test_the_same_request_is_not_fetched_again(self):
+        data.download_category("cat", 200, self.data_dir, blocks=4)
+        self.requests = 0
+        _, rows, available = data.download_category("cat", 200, self.data_dir, blocks=4)
+        self.assertEqual((rows, available, self.requests), (200, -1, 0))
+
+    def test_rows_taken_from_other_places_are_fetched_again(self):
+        first_rows, _, _ = data.download_category("cat", 200, self.data_dir, blocks=1)
+        head = np.load(first_rows)[:, 0].copy()
+        for change in ({"blocks": 4}, {"blocks": 4, "seed": 1}, {"blocks": 4, "per_class": 100}):
+            with self.subTest(change=change):
+                self.requests = 0
+                arguments = {"per_class": 200, **change}
+                path, _, available = data.download_category("cat", data_dir=self.data_dir, **arguments)
+                self.assertGreater(self.requests, 0)
+                self.assertNotEqual(available, -1)
+                self.assertFalse(np.array_equal(np.load(path)[: len(head), 0], head[: np.load(path).shape[0]]))
+
+
+class FetchRecordsTest(unittest.TestCase):
+    LINES = [b'{"n":%d,"pad":"%s"}' % (i, b"x" * (i % 7)) for i in range(200)]
+
+    def fetch(self, count: int, start_fraction: float, chunk_bytes: int = 256) -> list[dict]:
+        body = b"\n".join(self.LINES) + b"\n"
+
+        def fetch_range(url, start, end, retries=6):
+            if start >= len(body):
+                raise RuntimeError(f"byte {start} is past the end of {url}")
+            return body[start : end + 1]
+
+        with (
+            mock.patch.object(data, "fetch_range", fetch_range),
+            mock.patch.object(data, "file_size", lambda url: len(body)),
+        ):
+            return data.fetch_records("https://example.invalid/file.ndjson", count, start_fraction, chunk_bytes)
+
+    def test_reads_from_the_start_across_chunks(self):
+        self.assertEqual([r["n"] for r in self.fetch(30, 0.0)], list(range(30)))
+
+    def test_starting_inside_the_file_skips_the_record_it_landed_in(self):
+        records = self.fetch(10, 0.5)
+        numbers = [r["n"] for r in records]
+        self.assertEqual(numbers, list(range(numbers[0], numbers[0] + 10)), "whole, consecutive records")
+        self.assertTrue(90 < numbers[0] < 110, f"about half-way in, got record {numbers[0]}")
+
+    def test_asking_for_more_than_the_file_holds_is_an_error(self):
+        with self.assertRaisesRegex(RuntimeError, "past the end"):
+            self.fetch(500, 0.0)
+
+
 class NpyHeaderTest(unittest.TestCase):
     def test_reads_offset_shape_and_dtype(self):
         buffer = io.BytesIO()
@@ -184,7 +299,12 @@ class NpyHeaderTest(unittest.TestCase):
         def npy(header: bytes) -> bytes:
             return b"\x93NUMPY\x01\x00" + len(header).to_bytes(2, "little") + header
 
-        for header in (b"[1, 2, 3]", b"{'descr': '|u1', 'shape': 'big'}", b"{'descr': '|u1', 'shape': (-1, 784)}", b"{"):
+        for header in (
+            b"[1, 2, 3]",
+            b"{'descr': '|u1', 'shape': 'big'}",
+            b"{'descr': '|u1', 'shape': (-1, 784)}",
+            b"{",
+        ):
             with self.subTest(header=header), self.assertRaisesRegex(ValueError, "npy header"):
                 data.parse_npy_header(npy(header))
 

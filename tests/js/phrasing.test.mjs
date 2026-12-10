@@ -80,11 +80,27 @@ test('every plural or uncountable name in the whole dataset is worded without "a
   // So that the wording stays right when categories.txt is changed. Names
   // ending in "s" are plural unless listed here; the rest are checked by hand.
   const singularDespiteTheS = new Set([
-    'bus', 'cactus', 'compass', 'hourglass', 'octopus', 'rhinoceros', 'school bus', 'wine glass',
+    'bus',
+    'cactus',
+    'compass',
+    'hourglass',
+    'octopus',
+    'rhinoceros',
+    'school bus',
+    'wine glass',
   ]);
   const uncountable = [
-    'animal migration', 'asparagus', 'bread', 'broccoli', 'camouflage', 'grass', 'lightning', 'rain',
-    'toothpaste', 'underwear', 'yoga',
+    'animal migration',
+    'asparagus',
+    'bread',
+    'broccoli',
+    'camouflage',
+    'grass',
+    'lightning',
+    'rain',
+    'toothpaste',
+    'underwear',
+    'yoga',
   ];
   assert.equal(allCategories.length, 345);
   for (const name of uncountable) assert.ok(allCategories.includes(name), `${name} is a dataset category`);

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -47,6 +48,14 @@ def count_parameters(model: nn.Module) -> int:
 def to_input(images_uint8: torch.Tensor) -> torch.Tensor:
     """uint8 [N, 784] dataset rows -> float32 [N, 1, 28, 28] in 0..1."""
     return images_uint8.reshape(-1, 1, 28, 28).float().div_(255.0)
+
+
+@torch.no_grad()
+def predict_logits(model: nn.Module, images: np.ndarray, batch_size: int = 2048) -> np.ndarray:
+    """Logits for uint8 dataset rows [N, 784]."""
+    tensor = torch.from_numpy(images)
+    chunks = [model(to_input(tensor[i : i + batch_size])) for i in range(0, len(tensor), batch_size)]
+    return torch.cat(chunks).numpy()
 
 
 def load_checkpoint(path) -> tuple[DoodleNet, dict]:

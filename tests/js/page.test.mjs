@@ -8,7 +8,7 @@
 // else. Pages and scripts are read as text; nothing is fetched.
 
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,10 @@ function policy(html) {
   assert.equal(meta.length, 1, 'exactly one Content-Security-Policy meta tag');
   const content = attribute(meta[0], 'content');
   const directives = new Map(
-    content.split(';').map((part) => part.trim().split(/\s+/)).map(([name, ...values]) => [name, values]),
+    content
+      .split(';')
+      .map((part) => part.trim().split(/\s+/))
+      .map(([name, ...values]) => [name, values]),
   );
   return { content, directives };
 }
@@ -94,7 +97,8 @@ for (const page of PAGES) {
 
   test(`${page}: the policy comes before anything it governs, and the page has no inline script or style`, () => {
     const policyAt = html.indexOf('http-equiv="Content-Security-Policy"');
-    for (const first of ['<script', '<link']) assert.ok(policyAt < html.indexOf(first), `policy precedes the first ${first}`);
+    for (const first of ['<script', '<link'])
+      assert.ok(policyAt < html.indexOf(first), `policy precedes the first ${first}`);
     for (const script of tags(html, 'script')) assert.ok(attribute(script, 'src'), `inline script: ${script}`);
     assert.equal(tags(html, 'style').length, 0);
     assert.doesNotMatch(html, /\sstyle="|\son[a-z]+="/, 'no inline style or event-handler attributes');

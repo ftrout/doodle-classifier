@@ -7,14 +7,35 @@
 // (tests/js/phrasing.test.mjs goes through the whole list).
 
 const PLURAL = new Set([
-  'binoculars', 'drums', 'eyeglasses', 'flip flops', 'grapes', 'headphones',
-  'matches', 'pants', 'peas', 'pliers', 'rollerskates', 'scissors', 'shorts',
-  'stairs', 'stitches',
+  'binoculars',
+  'drums',
+  'eyeglasses',
+  'flip flops',
+  'grapes',
+  'headphones',
+  'matches',
+  'pants',
+  'peas',
+  'pliers',
+  'rollerskates',
+  'scissors',
+  'shorts',
+  'stairs',
+  'stitches',
 ]);
 
 const UNCOUNTABLE = new Set([
-  'animal migration', 'asparagus', 'bread', 'broccoli', 'camouflage', 'grass',
-  'lightning', 'rain', 'toothpaste', 'underwear', 'yoga',
+  'animal migration',
+  'asparagus',
+  'bread',
+  'broccoli',
+  'camouflage',
+  'grass',
+  'lightning',
+  'rain',
+  'toothpaste',
+  'underwear',
+  'yoga',
 ]);
 
 function article(name) {

@@ -14,6 +14,14 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      # The Node and browser builds of ONNX Runtime are compared with each other
+      # by the tests, so they move together. `npm test` fails on that pull
+      # request until `npm run vendor` has been run on it: the page serves a
+      # copy of onnxruntime-web (see "Updating ONNX Runtime Web" in the README).
+      onnxruntime:
+        patterns:
+          - "onnxruntime-*"
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

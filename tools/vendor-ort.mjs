@@ -9,7 +9,7 @@
 // again after changing that pin: `npm test` fails while the copies differ from
 // the installed package.
 
-import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -60,7 +60,9 @@ async function main() {
   await mkdir(VENDOR_DIR, { recursive: true });
   for (const name of RUNTIME_FILES) await copyFile(path.join(PACKAGE_DIR, 'dist', name), path.join(VENDOR_DIR, name));
   await writeFile(path.join(VENDOR_DIR, 'LICENSE.txt'), LICENSE);
-  console.log(`Copied onnxruntime-web ${installed} to ${path.relative(root, VENDOR_DIR)}: ${(await readdir(VENDOR_DIR)).join(', ')}`);
+  console.log(
+    `Copied onnxruntime-web ${installed} to ${path.relative(root, VENDOR_DIR)}: ${(await readdir(VENDOR_DIR)).join(', ')}`,
+  );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

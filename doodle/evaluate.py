@@ -1,94 +1,48 @@
-"""Evaluate the trained model on the held-out test split.
+"""Evaluate the shipped model on the held-out test split.
 
-    python -m doodle.evaluate
+    python -m doodle.evaluate          # after `python -m doodle.export`
 
 Writes ``reports/metrics.json``, ``reports/confusion_matrix.png`` and
 ``reports/per_class_accuracy.png``.
 
+Everything here is measured on the model file the page loads (``docs/model/``,
+the int8 ONNX export), run with ONNX Runtime and with the temperature from its
+manifest, because that is what a visitor gets. The PyTorch checkpoint it was
+exported from supplies the data split and, for reference, its own accuracy.
+
 Besides plain accuracy this reports what a visitor to the demo experiences:
 how drawings of things the model has no class for are handled, whether the
 percentages it shows can be trusted, and how often each of the page's three
-ways of wording a guess is right.
+ways of wording a guess is right. Shares come with 95% confidence intervals.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
-import torch
 
-from .data import DATA_DIR, ROOT, load_other, load_split
-from .model import count_parameters, load_checkpoint, to_input
-
-
-@torch.no_grad()
-def predict_logits(model: torch.nn.Module, images: np.ndarray, batch_size: int = 2048) -> np.ndarray:
-    tensor = torch.from_numpy(images)
-    chunks = [model(to_input(tensor[i : i + batch_size])) for i in range(0, len(tensor), batch_size)]
-    return torch.cat(chunks).numpy()
-
-
-# The demo words a guess by its probability (docs/phrasing.js).
-SURE = 0.8
-MAYBE = 0.3
+from .data import DATA_DIR, OTHER_PER_CATEGORY, ROOT, load_other, load_split
+from .metrics import (
+    MAYBE,
+    SURE,
+    confusion_matrix,
+    expected_calibration_error,
+    most_confused,
+    softmax,
+    unknown_report,
+    wilson_interval,
+)
+from .model import count_parameters, load_checkpoint, predict_logits
+from .runtime import load_manifest, onnx_session, run_onnx
 
 
-def softmax(logits: np.ndarray, temperature: float = 1.0) -> np.ndarray:
-    scaled = logits / temperature
-    shifted = scaled - scaled.max(axis=1, keepdims=True)
-    exp = np.exp(shifted)
-    return exp / exp.sum(axis=1, keepdims=True)
-
-
-def expected_calibration_error(confidence: np.ndarray, correct: np.ndarray, bins: int = 15) -> float:
-    """Average gap between stated confidence and actual accuracy, weighted by how often each confidence occurs."""
-    edges = np.linspace(0, 1, bins + 1)
-    total = 0.0
-    for low, high in zip(edges[:-1], edges[1:]):
-        inside = (confidence > low) & (confidence <= high)
-        if inside.any():
-            total += inside.mean() * abs(correct[inside].mean() - confidence[inside].mean())
-    return float(total)
-
-
-def fit_temperature(logits: np.ndarray, labels: np.ndarray) -> float:
-    """The single divisor for the logits that makes the probabilities best match reality on these samples."""
-    candidates = np.linspace(0.4, 3.0, 131)
-    rows = np.arange(len(labels))
-    losses = [-np.log(softmax(logits, t)[rows, labels] + 1e-12).mean() for t in candidates]
-    return float(candidates[int(np.argmin(losses))])
-
-
-def confusion_matrix(labels: np.ndarray, predictions: np.ndarray, num_classes: int, num_outputs: int) -> np.ndarray:
-    """Rows are the true class, columns the predicted output (which may include "something else")."""
-    matrix = np.zeros((num_classes, num_outputs), dtype=np.int64)
-    np.add.at(matrix, (labels, predictions), 1)
-    return matrix
-
-
-def most_confused(matrix: np.ndarray, names: list[str], top: int = 10) -> list[dict]:
-    """Unordered pairs ranked by the number of mistakes in either direction."""
-    pairs = []
-    for i in range(len(names)):
-        for j in range(i + 1, len(names)):
-            total = int(matrix[i, j] + matrix[j, i])
-            if total:
-                pairs.append(
-                    {
-                        "a": names[i],
-                        "b": names[j],
-                        "errors": total,
-                        "a_as_b": int(matrix[i, j]),
-                        "b_as_a": int(matrix[j, i]),
-                    }
-                )
-    return sorted(pairs, key=lambda pair: -pair["errors"])[:top]
-
-
-def plot_confusion_matrix(matrix: np.ndarray, names: list[str], outputs: list[str], accuracy: float, path: Path) -> None:
+def plot_confusion_matrix(
+    matrix: np.ndarray, names: list[str], outputs: list[str], accuracy: float, path: Path
+) -> None:
     import matplotlib.pyplot as plt
 
     rates = matrix / matrix.sum(axis=1, keepdims=True)
@@ -103,7 +57,12 @@ def plot_confusion_matrix(matrix: np.ndarray, names: list[str], outputs: list[st
         for j in range(len(outputs)):
             if rates[i, j] >= 0.02:
                 axis.text(
-                    j, i, f"{rates[i, j] * 100:.0f}", ha="center", va="center", fontsize=6.5,
+                    j,
+                    i,
+                    f"{rates[i, j] * 100:.0f}",
+                    ha="center",
+                    va="center",
+                    fontsize=6.5,
                     color="white" if rates[i, j] > 0.5 else "#1b2a41",
                 )
     fig.colorbar(image, ax=axis, fraction=0.046, pad=0.02, label="Share of true class")
@@ -133,25 +92,18 @@ def plot_per_class_accuracy(per_class: dict[str, float], overall: float, path: P
     plt.close(fig)
 
 
-def unknown_report(probabilities: np.ndarray, other_index: int | None) -> dict:
-    """How the page would treat drawings that are none of the model's classes."""
-    top = probabilities.argmax(1)
-    confidence = probabilities.max(1)
-    is_other = top == other_index if other_index is not None else np.zeros(len(top), dtype=bool)
-    return {
-        "images": int(len(top)),
-        "recognized_as_unknown": float(is_other.mean()),
-        "stated_as_a_known_class": float((~is_other & (confidence >= SURE)).mean()),
-    }
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", type=Path, default=ROOT / "checkpoints" / "model.pt")
+    parser.add_argument(
+        "--model-dir", type=Path, default=ROOT / "docs" / "model", help="the exported model to evaluate"
+    )
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--out-dir", type=Path, default=ROOT / "reports")
     parser.add_argument(
-        "--other-per-category", type=int, default=320,
+        "--other-per-category",
+        type=int,
+        default=None,
         help="unknown drawings to test with when the checkpoint itself was trained without any",
     )
     args = parser.parse_args()
@@ -164,28 +116,48 @@ def main() -> None:
     names = checkpoint["categories"]
     outputs = checkpoint.get("labels", names)
     other_index = len(names) if len(outputs) > len(names) else None
+
+    # The exported model must be the export of this checkpoint, or the split and the labels would not be its own.
+    manifest = load_manifest(args.model_dir)
+    if manifest["checkpoint_sha256"] != hashlib.sha256(args.checkpoint.read_bytes()).hexdigest():
+        raise SystemExit(
+            f"{args.model_dir} was not exported from {args.checkpoint}. Run `python -m doodle.export` first."
+        )
+    if manifest["labels"] != outputs:
+        raise SystemExit(f"{args.model_dir}: labels differ from the checkpoint's")
+    temperature = manifest["temperature"]
+    session = onnx_session(args.model_dir / manifest["file"])
+
     split = load_split(checkpoint["per_class"], seed=checkpoint["seed"], data_dir=args.data_dir, categories=names)
     images, labels = split["test"]
 
-    logits = predict_logits(model, images)
+    logits = run_onnx(session, images)
     predictions = logits.argmax(1)
     top5 = np.argsort(-logits, axis=1)[:, :5]
+    pytorch_accuracy = float((predict_logits(model, images).argmax(1) == labels).mean())
 
+    n = len(labels)
     overall = float((predictions == labels).mean())
+    overall_ci = wilson_interval(int((predictions == labels).sum()), n)
     top5_accuracy = float((top5 == labels[:, None]).any(axis=1).mean())
     matrix = confusion_matrix(labels, predictions, len(names), len(outputs))
     per_class = {name: float(matrix[i, i] / matrix[i].sum()) for i, name in enumerate(names)}
+    per_class_ci = {name: wilson_interval(int(matrix[i, i]), int(matrix[i].sum())) for i, name in enumerate(names)}
     pairs = most_confused(matrix, names)
 
-    print(f"Test images: {len(labels):,} ({len(labels) // len(names):,} per class)")
-    print(f"Top-1 accuracy: {overall:.4f}")
+    print(f"Model: {args.model_dir / manifest['file']} ({manifest['precision']}, sha256 {manifest['sha256'][:12]}…)")
+    print(f"Test images: {n:,} ({n // len(names):,} per class)")
+    print(
+        f"Top-1 accuracy: {overall:.4f}  "
+        f"(95% interval {overall_ci[0]:.4f} to {overall_ci[1]:.4f}; PyTorch {pytorch_accuracy:.4f})"
+    )
     print(f"Top-5 accuracy: {top5_accuracy:.4f}")
     if other_index is not None:
         print(f"Known drawings sent to {outputs[other_index]!r}: {(predictions == other_index).mean():.4f}")
     print("\nPer-class accuracy (worst to best):")
     for name, value in sorted(per_class.items(), key=lambda item: item[1]):
         print(f"  {name:<12} {value:.3f}")
-    pair_images = 2 * len(labels) // len(names)
+    pair_images = 2 * n // len(names)
     print(f"\nMost-confused pairs (errors in both directions, out of {pair_images:,} images per pair):")
     for pair in pairs:
         print(
@@ -193,10 +165,7 @@ def main() -> None:
             f"({pair['a']}→{pair['b']}: {pair['a_as_b']}, {pair['b']}→{pair['a']}: {pair['b_as_a']})"
         )
 
-    # Calibration: fit one temperature on validation data, report its effect on test data.
-    val_images, val_labels = split["val"]
-    val_logits = predict_logits(model, val_images)
-    temperature = fit_temperature(val_logits, val_labels)
+    # Calibration: the temperature was fitted on validation data by the export; this is its effect on test data.
     probabilities = softmax(logits)
     calibrated = softmax(logits, temperature)
     correct = predictions == labels
@@ -221,6 +190,9 @@ def main() -> None:
         wording[key] = {
             "share_of_drawings": float(inside.mean()),
             "share_correct": float(correct[inside].mean()) if inside.any() else None,
+            "share_correct_ci95": wilson_interval(int(correct[inside].sum()), int(inside.sum()))
+            if inside.any()
+            else None,
         }
     wording["dont_know"] = {"share_of_drawings": float((~named).mean()), "share_correct": None}
     print("How the page words its guess for a finished drawing of a known class:")
@@ -230,25 +202,41 @@ def main() -> None:
 
     # Drawings that are none of the classes.
     unknown = None
-    per_category = checkpoint.get("other_per_category") or args.other_per_category
+    per_category = checkpoint.get("other_per_category") or args.other_per_category or OTHER_PER_CATEGORY
     try:
         other = load_other(per_category, seed=checkpoint["seed"], data_dir=args.data_dir, categories=names)
     except FileNotFoundError as error:
         print(f"\nSkipping the unknown-drawing checks: {error}")
     else:
+        novel_rows = other["novel"]
         unknown = {
-            "other_categories": unknown_report(softmax(predict_logits(model, other["test"]), temperature), other_index),
+            "other_categories": unknown_report(softmax(run_onnx(session, other["test"]), temperature), other_index),
             "never_trained_categories": {
-                name: unknown_report(softmax(predict_logits(model, rows), temperature), other_index)
-                for name, rows in other["novel"].items()
+                name: unknown_report(softmax(run_onnx(session, rows), temperature), other_index)
+                for name, rows in novel_rows.items()
             },
         }
-        novel = unknown["never_trained_categories"]
         # Empty only when categories.txt has made a class of every held-out category.
-        unknown["never_trained_overall"] = {
-            key: float(np.mean([entry[key] for entry in novel.values()])) if novel else None
-            for key in ("recognized_as_unknown", "stated_as_a_known_class")
-        }
+        unknown["never_trained_overall"] = (
+            unknown_report(
+                softmax(run_onnx(session, np.concatenate(list(novel_rows.values()))), temperature), other_index
+            )
+            if novel_rows
+            else None
+        )
+        if other_index is not None:
+            # The same network with the extra output switched off: what that output buys, and what it costs.
+            def stated_without(rows: np.ndarray) -> float:
+                known_only = softmax(run_onnx(session, rows)[:, :other_index], temperature)
+                return unknown_report(known_only, None)["stated_as_a_known_class"]
+
+            unknown["without_the_extra_output"] = {
+                "top1_accuracy": float((logits[:, :other_index].argmax(1) == labels).mean()),
+                "other_categories_stated_as_a_known_class": stated_without(other["test"]),
+                "never_trained_stated_as_a_known_class": stated_without(np.concatenate(list(novel_rows.values())))
+                if novel_rows
+                else None,
+            }
         print("\nDrawings of things the model has no class for:")
         seen = unknown["other_categories"]
         print(
@@ -256,7 +244,7 @@ def main() -> None:
             f"{seen['recognized_as_unknown']:.3f} recognized as unknown, "
             f"{seen['stated_as_a_known_class']:.3f} stated as a known class"
         )
-        for name, entry in novel.items():
+        for name, entry in unknown["never_trained_categories"].items():
             print(
                 f"  never trained on: {name:<18} {entry['recognized_as_unknown']:.3f} recognized as unknown, "
                 f"{entry['stated_as_a_known_class']:.3f} stated as a known class"
@@ -265,19 +253,24 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     plot_confusion_matrix(matrix, names, outputs, overall, args.out_dir / "confusion_matrix.png")
     plot_per_class_accuracy(per_class, overall, args.out_dir / "per_class_accuracy.png")
+    final = checkpoint.get("final") or {}
     metrics = {
-        "test_images": int(len(labels)),
+        "model": {"file": manifest["file"], "precision": manifest["precision"], "sha256": manifest["sha256"]},
+        "test_images": n,
         "top1_accuracy": overall,
+        "top1_accuracy_ci95": overall_ci,
         "top5_accuracy": top5_accuracy,
+        "pytorch_top1_accuracy": pytorch_accuracy,
         "known_sent_to_other": float((predictions == other_index).mean()) if other_index is not None else None,
         "parameters": count_parameters(model),
         "train_seconds": checkpoint.get("train_seconds"),
-        "val_accuracy": (checkpoint.get("final") or (checkpoint.get("history") or [{}])[-1]).get("val_acc"),
-        "other_handicap": (checkpoint.get("final") or {}).get("handicap"),
+        "val_accuracy": (final or (checkpoint.get("history") or [{}])[-1]).get("val_acc"),
+        "other_handicap": final.get("handicap"),
         "calibration": calibration,
         "wording": wording,
         "unknown_drawings": unknown,
         "per_class_accuracy": per_class,
+        "per_class_accuracy_ci95": per_class_ci,
         "most_confused": pairs,
         "confusion_matrix": matrix.tolist(),
         "categories": names,

@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "file": "doodle.onnx",
+  "sha256": "12c730b1af80170c4b1e85e96cd68f1bce94b793e83d8f653380fedced038f3c",
+  "size_bytes": 189896,
+  "precision": "int8",
+  "labels": [
+    "cat",
+    "fish",
+    "bird",
+    "butterfly",
+    "octopus",
+    "snail",
+    "tree",
+    "flower",
+    "mushroom",
+    "sun",
+    "moon",
+    "star",
+    "cloud",
+    "lightning",
+    "apple",
+    "pizza",
+    "ice cream",
+    "car",
+    "bicycle",
+    "airplane",
+    "sailboat",
+    "house",
+    "umbrella",
+    "eyeglasses",
+    "key",
+    "scissors",
+    "guitar",
+    "light bulb",
+    "envelope",
+    "crown",
+    "something else"
+  ],
+  "other_label": "something else",
+  "temperature": 0.7,
+  "checkpoint_sha256": null,
+  "calibration_error": {
+    "raw": 0.08388228089362385,
+    "with_temperature": 0.013648728557924428
+  },
+  "opset": 20,
+  "test_accuracy": {
+    "pytorch": 0.9202666666666667,
+    "onnx_fp32": 0.9202666666666667,
+    "onnx_int8": 0.9216
+  },
+  "parity": {
+    "samples": 1000,
+    "fp32_max_logit_diff": 1.52587890625e-05,
+    "fp32_top1_agreement": 1.0,
+    "int8_top1_agreement": 0.995
+  },
+  "fp32_size_bytes": 702367,
+  "int8_size_bytes": 189896
+}

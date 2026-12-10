@@ -15,6 +15,8 @@
   <meta property="og:description" content="Draw a doodle and a small neural network running entirely in your browser guesses what it is, live.">
   <meta property="og:url" content="https://ftrout.github.io/doodle-classifier/">
   <meta property="og:image" content="https://ftrout.github.io/doodle-classifier/social.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="A drawn cat recognized as “cat” by the Doodle Classifier demo">
   <meta name="twitter:card" content="summary_large_image">
 
@@ -51,7 +53,7 @@
 
     <section class="stage" aria-label="Drawing area">
       <div class="canvas-wrap">
-        <canvas id="pad" aria-label="Drawing canvas. Draw with a mouse, finger or pen."></canvas>
+        <canvas id="pad" role="img" aria-label="Drawing canvas. Draw with a mouse, finger or pen."></canvas>
         <p id="hint" class="hint">Draw here</p>
       </div>
       <div class="controls">
@@ -71,6 +73,7 @@
         <!-- five rows are created by app.js -->
       </ol>
       <p id="status" class="status" role="status"></p>
+      <button id="retry" type="button" hidden>Try again</button>
     </section>
 
     <section class="vocab" aria-label="Things the model knows">

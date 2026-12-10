@@ -33,10 +33,10 @@ const { values: options } = parseArgs({
 });
 
 const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'));
-const labels = await readJson(path.join(options['model-dir'], 'labels.json'));
-const info = await readJson(path.join(options['model-dir'], 'model_info.json'));
+const info = await readJson(path.join(options['model-dir'], 'model.json'));
+const { labels } = info;
 const drawings = await readJson(options.strokes);
-const session = await ort.InferenceSession.create(path.join(options['model-dir'], 'doodle.onnx'));
+const session = await ort.InferenceSession.create(path.join(options['model-dir'], info.file));
 const temperature = info.temperature ?? 1;
 const otherIndex = info.other_label ? labels.indexOf(info.other_label) : -1;
 
@@ -48,6 +48,15 @@ async function probabilities(strokes) {
 
 const argmax = (values) => values.reduce((best, value, i) => (value > values[best] ? i : best), 0);
 const percent = (count, total) => +((100 * count) / total).toFixed(1);
+// 95% confidence interval for a share measured as `count` out of `total` (Wilson score), in percent.
+function interval(count, total) {
+  const z = 1.96;
+  const share = count / total;
+  const spread = z * Math.sqrt((share * (1 - share)) / total + (z * z) / (4 * total * total));
+  const centre = share + (z * z) / (2 * total);
+  const scale = 1 + (z * z) / total;
+  return [(centre - spread) / scale, (centre + spread) / scale].map((v) => +(100 * v).toFixed(1));
+}
 const known = labels.filter((_, index) => index !== otherIndex);
 const total = known.reduce((sum, name) => sum + drawings[name].length, 0);
 
@@ -68,6 +77,7 @@ const variants = {
 };
 
 const finished = {};
+const finishedInterval = {};
 let sentToOther = 0;
 for (const [variant, transforms] of Object.entries(variants)) {
   let right = 0;
@@ -85,6 +95,7 @@ for (const [variant, transforms] of Object.entries(variants)) {
     }
   }
   finished[variant] = percent(right, total * transforms.length);
+  finishedInterval[variant] = interval(right, total * transforms.length);
 }
 
 // ------------------------------------------------- while it is being drawn ---
@@ -93,7 +104,10 @@ const FRAME = 1000 / 30;
 const TAIL = 2000; // keep watching after the last stroke so the guess can settle
 const modes = { 'steadied (the page)': () => createSteadyGuess(), 'every frame as it comes': () => null };
 const replay = Object.fromEntries(
-  Object.keys(modes).map((mode) => [mode, { wrongStated: 0, changes: 0, finalRight: 0, finalStatedRight: 0, delays: [] }]),
+  Object.keys(modes).map((mode) => [
+    mode,
+    { wrongStated: 0, changes: 0, finalRight: 0, finalStatedRight: 0, delays: [] },
+  ]),
 );
 
 for (const name of known) {
@@ -163,15 +177,18 @@ const report = {
   drawings: total,
   model: { precision: info.precision, size_bytes: info.size_bytes, temperature, other_label: info.other_label ?? null },
   finished_drawings_top1_percent: finished,
+  finished_drawings_top1_percent_ci95: finishedInterval,
   finished_drawings_called_something_else_percent: otherIndex < 0 ? null : percent(sentToOther, total),
   while_drawing: Object.fromEntries(
     Object.entries(replay).map(([mode, stats]) => [
       mode,
       {
         drawings_where_a_wrong_answer_was_stated_as_fact_percent: percent(stats.wrongStated, total),
+        drawings_where_a_wrong_answer_was_stated_as_fact_percent_ci95: interval(stats.wrongStated, total),
         headline_changes_per_drawing: +(stats.changes / total).toFixed(1),
         final_guess_right_percent: percent(stats.finalRight, total),
         final_guess_right_and_stated_as_fact_percent: percent(stats.finalStatedRight, total),
+        final_guess_right_and_stated_as_fact_percent_ci95: interval(stats.finalStatedRight, total),
         median_ms_from_last_stroke_to_final_headline: Math.round(median(stats.delays)),
       },
     ]),

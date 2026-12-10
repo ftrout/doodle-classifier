@@ -1,8 +1,9 @@
 name: smoke
 
-# Fast end-to-end check: the committed model still passes the JS parity tests,
-# the Python unit tests pass, and the whole pipeline (download -> train ->
-# export -> parity -> JS tests) still runs on a tiny subset of the data.
+# Fast end-to-end check: the code is lint-clean, the committed model still
+# passes the JS parity tests, the demo works in a real browser, the Python unit
+# tests pass, and the whole pipeline (download -> train -> export -> parity ->
+# evaluate -> JS tests) still runs on a tiny subset of the data.
 
 on:
   push:
@@ -21,7 +22,7 @@ concurrency:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       SMOKE_DIR: build/smoke
     steps:
@@ -56,15 +57,28 @@ jobs:
         # and the second command would then fetch the far larger default build.
         run: |
           pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "$(grep -m 1 '^torch==' requirements.txt)"
-          pip install -r requirements.txt
+          pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Install Node test dependencies
         run: npm ci
 
+      - name: Lint and formatting (ruff for Python, Biome for JavaScript)
+        run: |
+          ruff check doodle tests
+          ruff format --check doodle tests
+          npm run lint
+
       - name: JS tests (preprocessing parity, headline wording, guess steadying, page integrity) against the committed model
         run: npm test
 
-      - name: Python unit tests (download and category handling, no network)
+      - name: Install the browser for the browser tests
+        # The version is the one the pinned playwright package asks for.
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser tests (the demo and selftest.html in headless Chromium, offline use, a model that cannot be loaded)
+        run: npm run test:browser
+
+      - name: Python unit tests (data handling, metrics, augmentation and export helpers; no network)
         run: python -m unittest discover -s tests/py -v
 
       - name: Download a tiny subset of Quick, Draw!
@@ -72,10 +86,13 @@ jobs:
           python -m doodle.download --per-class 1000 --other-per-category 40
           --data-dir "$SMOKE_DIR/data"
 
+      - name: Render a few unfinished drawings
+        run: python -m doodle.partials --per-class 60 --data-dir "$SMOKE_DIR/data"
+
       - name: Train for one epoch
         run: >
           python -m doodle.train --per-class 1000 --epochs 1 --batch-size 64
-          --other-per-category 40 --other-per-epoch 3000
+          --other-per-category 40 --other-per-epoch 3000 --partial-per-epoch 3000
           --data-dir "$SMOKE_DIR/data" --out "$SMOKE_DIR/model.pt"
 
       - name: Export to ONNX, quantize and check ONNX/PyTorch parity
@@ -86,6 +103,11 @@ jobs:
           python -m doodle.export --checkpoint "$SMOKE_DIR/model.pt"
           --data-dir "$SMOKE_DIR/data" --build-dir "$SMOKE_DIR/onnx" --out-dir "$SMOKE_DIR/model"
           --int8-min-agreement 0.90 --int8-max-accuracy-drop 0.05
+
+      - name: Evaluate the exported model
+        run: >
+          python -m doodle.evaluate --checkpoint "$SMOKE_DIR/model.pt"
+          --data-dir "$SMOKE_DIR/data" --model-dir "$SMOKE_DIR/model" --out-dir "$SMOKE_DIR/reports"
 
       - name: JS preprocessing parity tests against the freshly exported model
         run: npm test
