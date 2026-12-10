@@ -65,6 +65,10 @@ body {
   max-width: 980px;
   margin: 0 auto;
   padding: var(--edge);
+  /* viewport-fit=cover lets the page run under a phone's notch and rounded
+     corners; these keep its content out from under them. */
+  padding-left: max(var(--edge), env(safe-area-inset-left));
+  padding-right: max(var(--edge), env(safe-area-inset-right));
   padding-bottom: calc(var(--edge) + env(safe-area-inset-bottom));
   display: grid;
   gap: var(--gap);
@@ -97,6 +101,12 @@ h1 {
   font-size: clamp(0.92rem, 2.2vw, 1.05rem);
 }
 
+.noscript {
+  margin: 6px 0 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+
 /* Short screens: one-line intro and tighter spacing. */
 @media (max-height: 760px) {
   .page { --gap: 10px; --chrome: 318px; }
@@ -124,6 +134,21 @@ h1 {
   .page { --chrome: 182px; }
 }
 
+/* With room beside the pad, the list of things to draw goes there as well:
+   it is then on the first screen, and the guess lights up in it next to the
+   bars. (A phone held sideways has no height for it, and keeps it below.) */
+@media (min-width: 780px) and (min-height: 600px) {
+  .page {
+    grid-template-rows: auto auto auto 1fr auto;
+    grid-template-areas:
+      "intro intro"
+      "stage headline"
+      "stage results"
+      "stage vocab"
+      "about about";
+  }
+}
+
 /* A phone held sideways has very little height: drop the intro line too. */
 @media (orientation: landscape) and (max-height: 480px) {
   .page { --chrome: 120px; }
@@ -138,18 +163,29 @@ h1 {
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
+  container-type: inline-size;
 }
 
 .guess {
   margin: 0;
-  font-size: clamp(1.25rem, 4vw, 1.7rem);
+  --guess-size: clamp(1.25rem, 4vw, 1.7rem);
+  /* A sentence too long for the line is set smaller rather than cut off:
+     app.js measures it and sets --fit. The line keeps its height. */
+  font-size: calc(var(--guess-size) * var(--fit, 1));
   font-weight: 700;
   letter-spacing: -0.01em;
-  line-height: 1.45;
+  line-height: calc(1.45 * var(--guess-size));
   /* One line always: the pad sits below and must not move while drawing. */
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Beside the pad the headline can have a narrow column. There every sentence
+   is set at the size at which the longest one about the 30 things fits (in
+   most fonts), so that the size does not change from one guess to the next. */
+@supports (width: 1cqi) {
+  .guess { --guess-size: min(clamp(1.25rem, 4vw, 1.7rem), 7.2cqi); }
 }
 
 .guess strong { color: var(--accent); }
@@ -247,6 +283,7 @@ button {
   border-radius: 999px;
   padding: 6px 18px;
   min-height: 44px; /* comfortable touch target */
+  touch-action: manipulation; /* quick taps on Undo must not zoom the page */
   cursor: pointer;
   transition: border-color 0.15s, transform 0.05s, opacity 0.15s;
 }
@@ -294,11 +331,16 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
   padding: 0;
   display: grid;
   gap: 6px;
+  /* The height of the five rows app.js adds, held from the first paint so
+     that nothing below moves when they arrive. */
+  min-height: 124px;
 }
+
+.bars[hidden] { display: none; }
 
 .bar-row {
   display: grid;
-  grid-template-columns: minmax(84px, 7.2em) minmax(0, 1fr) 3.2em;
+  grid-template-columns: minmax(84px, 8.4em) minmax(0, 1fr) 3.2em;
   align-items: center;
   gap: 10px;
   font-size: 0.95rem;
@@ -392,6 +434,21 @@ h2 {
 .about p { margin: 0; max-width: 78ch; }
 
 a { color: inherit; text-decoration-color: var(--accent); text-underline-offset: 2px; }
+
+/* Forced colours (Windows high contrast): the system replaces backgrounds
+   with its own, which would leave the bars and the chip of the current guess
+   with nothing to show. They are drawn in the system's colours instead. */
+@media (forced-colors: active) {
+  .bar-track { border: 1px solid CanvasText; }
+  .bar-fill, .loading::before { forced-color-adjust: none; background: CanvasText; }
+  .bar-row:first-child .bar-fill { background: Highlight; }
+  .chips li.top {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .bar-fill, .hint, .chips li, button { transition: none; }

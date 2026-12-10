@@ -138,9 +138,12 @@ function redraw() {
 }
 
 // `rect` is the pad's on-screen box, read once per pointer event rather than per point.
+// A pen that leaves the pad draws along its edge. A point out there would not
+// be seen, yet the model would be shown it, with the rest of the drawing shrunk
+// to make room for it.
 function addPoint(event, rect) {
-  const x = (event.clientX - rect.left) / rect.width;
-  const y = (event.clientY - rect.top) / rect.height;
+  const x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+  const y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
   const [xs, ys] = strokes[strokes.length - 1];
   const last = xs.length - 1;
   if (last >= 0 && xs[last] === x && ys[last] === y) return;
@@ -281,15 +284,26 @@ function buildBars() {
 
 const chips = new Map(); // label index -> chip
 
+// index.html lists the things the shipped model knows, so that the list is
+// there from the first paint. Its chips are used as they are; a model that
+// knows other things gets a list of its own.
 function buildChips() {
-  labels.forEach((name, index) => {
-    if (index === otherIndex) return; // not a thing to draw
-    const chip = document.createElement('li');
-    chip.textContent = name;
-    chips.set(index, chip);
+  const drawable = labels.map((name, index) => ({ name, index })).filter(({ index }) => index !== otherIndex);
+  const listed = [...labelsList.children];
+  const same = listed.length === drawable.length && listed.every((chip, i) => chip.textContent === drawable[i].name);
+  if (!same) {
+    labelsList.replaceChildren(
+      ...drawable.map(({ name }) => {
+        const chip = document.createElement('li');
+        chip.textContent = name;
+        return chip;
+      }),
+    );
+  }
+  chips.clear();
+  drawable.forEach(({ index }, i) => {
+    chips.set(index, labelsList.children[i]);
   });
-  labelsList.replaceChildren(...chips.values());
-  // The heading in index.html says 30; a retrained model may know more or fewer.
   setText(vocabTitle, `It knows ${chips.size} things`);
 }
 
@@ -324,6 +338,9 @@ const guessAfter = document.createTextNode('');
 let guessBuilt = false;
 
 function showHeadline(before, name, after) {
+  const changed =
+    !guessBuilt || guessBefore.data !== before || guessName.textContent !== name || guessAfter.data !== after;
+  if (!changed) return;
   if (!guessBuilt) {
     guess.replaceChildren(guessBefore, guessName, guessAfter);
     guessBuilt = true;
@@ -331,7 +348,35 @@ function showHeadline(before, name, after) {
   if (guessBefore.data !== before) guessBefore.data = before;
   setText(guessName, name);
   if (guessAfter.data !== after) guessAfter.data = after;
+  fitHeadline();
 }
+
+// A headline that is not a guess ("Loading the model…").
+function sayHeadline(text) {
+  guess.textContent = text;
+  guessBuilt = false;
+  fitHeadline();
+}
+
+// The headline is one line, so that the pad below it stays where it is. A
+// sentence too long for that line (a narrow column, a wide font, a model
+// retrained on "The Great Wall of China") is set smaller until it fits, and
+// only past this point cut off.
+const SMALLEST_HEADLINE = 0.6;
+let headlineFit = 1;
+
+function fitHeadline() {
+  if (headlineFit !== 1) guess.style.removeProperty('--fit'); // measured at full size
+  headlineFit = 1;
+  const room = guess.clientWidth;
+  const needed = guess.scrollWidth;
+  if (needed <= room) return;
+  // Both are whole pixels; the 1% keeps the rounding from costing a last letter.
+  headlineFit = Math.max(SMALLEST_HEADLINE, (0.99 * room) / needed);
+  guess.style.setProperty('--fit', headlineFit.toFixed(3));
+}
+
+new ResizeObserver(fitHeadline).observe(guess);
 
 let announced = '';
 
@@ -451,10 +496,11 @@ async function start() {
   showModelInput(null);
   loading.hidden = false;
   retryButton.hidden = true;
+  barsList.hidden = false;
   status.classList.remove('error');
   // Drawing works while the model loads; say so when the download is a slow one.
   const slow = setTimeout(() => {
-    guess.textContent = 'Loading the model…';
+    sayHeadline('Loading the model…');
     status.textContent = 'Downloading the model…';
   }, 1000);
   try {
@@ -479,9 +525,12 @@ async function start() {
     keepForOffline();
   } catch (error) {
     console.error(error);
-    guess.textContent = 'The model could not be loaded.';
+    sayHeadline('The model didn’t load.');
     status.textContent = error.message;
     status.classList.add('error');
+    // The empty bars make way for the reason and the button, which on a small
+    // phone would otherwise be below the first screen.
+    barsList.hidden = true;
     retryButton.hidden = false;
   } finally {
     clearTimeout(slow);
@@ -490,7 +539,7 @@ async function start() {
 }
 
 retryButton.addEventListener('click', () => {
-  guess.textContent = 'Loading the model…';
+  sayHeadline('Loading the model…');
   loadStarted = performance.now();
   modelDownload = downloadModel();
   modelDownload.catch(() => {});

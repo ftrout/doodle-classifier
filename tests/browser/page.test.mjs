@@ -7,8 +7,9 @@
 // show: that the pages load with a clean console under their
 // Content-Security-Policy, that the model runs in a worker (and on the page
 // where it cannot), that a drawing made with the pointer is recognized, that
-// the page works without a network on a second visit, and what it does when
-// the model cannot be loaded.
+// the page works without a network on a second visit, what it does when the
+// model cannot be loaded, and that the layout holds: nothing moves while the
+// page loads, and a long headline is set smaller instead of being cut off.
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -246,8 +247,8 @@ test('without workers the model runs on the page, and gives the same answers', a
 });
 
 /** Opens the demo with model.json replaced by `change(manifest)`, service worker off so the route is seen. */
-async function openWithManifest(change) {
-  const context = await browser.newContext({ serviceWorkers: 'block' });
+async function openWithManifest(change, viewport = { width: 1100, height: 800 }) {
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport });
   const page = await context.newPage();
   let served = 0;
   await page.route('**/model/model.json', (route) => {
@@ -260,15 +261,23 @@ async function openWithManifest(change) {
 }
 
 test('a model file that is not the one model.json describes is refused, and loading can be tried again', async () => {
-  const { context, page, served } = await openWithManifest((changed) => ({ ...changed, sha256: 'f'.repeat(64) }));
-  assert.equal(await headline(page), 'The model could not be loaded.');
+  // On a small phone, where the reason and the button have the least room.
+  const { context, page, served } = await openWithManifest((changed) => ({ ...changed, sha256: 'f'.repeat(64) }), {
+    width: 320,
+    height: 568,
+  });
+  assert.equal(await headline(page), 'The model didn’t load.');
   assert.match(await page.textContent('#status'), /does not match its description/);
   assert.equal(served(), 2, 'both files were fetched a second time, past the caches, before giving up');
+  assert.equal(await page.isHidden('#bars'), true, 'no empty bars where the reason is');
+  const button = await page.locator('#retry').boundingBox();
+  assert.ok(button.y + button.height <= 568, `"Try again" ends at ${button.y + button.height}, below the first screen`);
 
   await page.unroute('**/model/model.json');
   await page.click('#retry');
   await ready(page);
   assert.equal(await page.isHidden('#retry'), true);
+  assert.equal(await page.isVisible('#bars'), true);
   await draw(page, drawing.strokes);
   await settledOn(page, drawing.category);
   await context.close();
@@ -278,6 +287,121 @@ test('a model with a different number of outputs than labels is refused', async 
   const { context, page } = await openWithManifest((changed) => ({ ...changed, labels: changed.labels.slice(1) }));
   assert.match(await page.textContent('#status'), /outputs but model\.json names/);
   await context.close();
+});
+
+test('a pen that leaves the pad draws along its edge, and the model is shown only what is on the pad', async () => {
+  const { context, page, problems } = await open('');
+  await ready(page);
+  const box = await page.locator('#pad').boundingBox();
+  // Down the middle of the pad, then out through its right edge to twice its width away.
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.8, { steps: 5 });
+  await page.mouse.move(box.x + box.width * 3, box.y + box.height * 0.8, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForFunction(() => /[!?.]$/.test(document.getElementById('guess').textContent), null, {
+    timeout: 10_000,
+  });
+  // The rows of the 28x28 model input with ink in them. The line down the pad
+  // is the taller side of what can be seen, so it fills the picture's height.
+  // Were the part outside the pad counted, it would be shrunk to a third of it.
+  const rows = await page.evaluate(() => {
+    const preview = document.getElementById('preview');
+    const { data } = preview.getContext('2d').getImageData(0, 0, 28, 28);
+    let inked = 0;
+    for (let row = 0; row < 28; row++) {
+      let ink = false;
+      for (let col = 0; col < 28; col++) ink ||= data[(row * 28 + col) * 4] > 127;
+      if (ink) inked += 1;
+    }
+    return inked;
+  });
+  assert.ok(rows >= 20, `the line down the pad fills ${rows} of the model's 28 rows`);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('a headline too long for its line is set smaller, not cut off, and the pad stays where it is', async () => {
+  // A model retrained on a category with a long name, on a small phone and in the narrowest side-by-side layout.
+  const longName = 'The Great Wall of China';
+  for (const viewport of [
+    { width: 320, height: 568 },
+    { width: 800, height: 600 },
+  ]) {
+    const context = await browser.newContext({ serviceWorkers: 'block', viewport });
+    const page = await context.newPage();
+    await page.route('**/model/model.json', (route) => {
+      const changed = structuredClone(manifest);
+      changed.labels[drawing.label] = longName;
+      return route.fulfill({ json: changed });
+    });
+    await page.goto(server.url);
+    await ready(page);
+    const measure = () =>
+      page.evaluate(() => {
+        const guess = document.getElementById('guess');
+        return {
+          text: guess.textContent,
+          needed: guess.scrollWidth,
+          room: guess.clientWidth,
+          size: parseFloat(getComputedStyle(guess).fontSize),
+          height: guess.getBoundingClientRect().height,
+          pad: document.getElementById('pad').getBoundingClientRect().top,
+        };
+      });
+    const before = await measure();
+    assert.equal(await page.textContent('#vocab-title'), 'It knows 30 things');
+    assert.equal(await page.locator('#labels li', { hasText: longName }).count(), 1, 'the list is the model’s own');
+
+    await draw(page, drawing.strokes);
+    await settledOn(page, longName);
+    const after = await measure();
+    const at = `at ${viewport.width}x${viewport.height}: ${JSON.stringify(after)}`;
+    assert.equal(after.text, `That’s ${longName}!`);
+    assert.ok(after.needed <= after.room, `the headline is cut off ${at}`);
+    assert.ok(after.size < before.size, `the headline was not set smaller ${at}`);
+    assert.equal(after.height, before.height, `the headline changed height ${at}`);
+    assert.equal(after.pad, before.pad, `the pad moved ${at}`);
+
+    await page.click('#clear');
+    await page.waitForFunction(() => document.getElementById('guess').textContent === 'Draw something…');
+    assert.equal((await measure()).size, before.size, 'a short headline is back at full size');
+    await context.close();
+  }
+});
+
+test('nothing on the page moves while it loads', async () => {
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 390, height: 844 },
+  ]) {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    // On a slow connection the page is painted before its script has arrived.
+    await page.route('**/app.js', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await route.continue();
+    });
+    await page.goto(server.url);
+    await ready(page);
+    const shift = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          let total = 0;
+          new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) total += entry.value;
+          }).observe({ type: 'layout-shift', buffered: true });
+          setTimeout(() => resolve(total), 300);
+        }),
+    );
+    assert.equal(shift, 0, `layout shift of ${shift} at ${viewport.width}x${viewport.height}`);
+    // The list of things is beside the pad where there is room, on the first screen.
+    if (viewport.width >= 780) {
+      const list = await page.locator('.vocab').boundingBox();
+      assert.ok(list.y + list.height <= viewport.height, `the list ends at ${list.y + list.height}`);
+    }
+    await context.close();
+  }
 });
 
 test('a long scribble does not stop the page from keeping up with the pen', async () => {

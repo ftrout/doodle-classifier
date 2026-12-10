@@ -39,7 +39,7 @@ test('uncountable labels and proper names get no article', () => {
 });
 
 test('low confidence asks to keep drawing', () => {
-  assert.equal(sentence('pizza', 0.1), 'Hmm… pizza? Keep drawing.');
+  assert.equal(sentence('pizza', 0.1), 'Hmm… pizza?');
 });
 
 test('a drawing still in progress is worded tentatively', () => {
@@ -121,5 +121,5 @@ test('a guess is only stated as fact at 80% or more', () => {
   assert.equal(sentence('cat', 0.8), 'That’s a cat!');
   assert.equal(sentence('cat', 0.79), 'Maybe a cat?');
   assert.equal(sentence('cat', 0.3), 'Maybe a cat?');
-  assert.equal(sentence('cat', 0.29), 'Hmm… cat? Keep drawing.');
+  assert.equal(sentence('cat', 0.29), 'Hmm… cat?');
 });

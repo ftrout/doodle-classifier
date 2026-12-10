@@ -120,3 +120,18 @@ test('both pages use the same policy', () => {
   const [demo, selftest] = PAGES.map((page) => sources.get(page));
   assert.equal(policy(selftest).content, policy(demo).content);
 });
+
+test('the list of things in index.html is the model’s', async () => {
+  // The page shows this list from its first paint, before model.json has
+  // arrived (app.js then uses it as it is). After a retrain with other
+  // categories it has to be brought up to date by hand.
+  const manifest = JSON.parse(await readFile(path.join(docs, 'model', 'model.json'), 'utf8'));
+  const html = sources.get('index.html');
+  const list = html.match(/<ul id="labels"[^>]*>([\s\S]*?)<\/ul>/)[1];
+  const listed = [...list.matchAll(/<li>([^<]*)<\/li>/g)].map((m) => m[1]);
+  assert.deepEqual(
+    listed,
+    manifest.labels.filter((name) => name !== manifest.other_label),
+  );
+  assert.match(html, new RegExp(`<h2 id="vocab-title">It knows ${listed.length} things</h2>`));
+});

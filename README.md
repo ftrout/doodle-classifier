@@ -142,7 +142,7 @@ For test drawings of known classes, using the calibrated probabilities the page 
 |---|---|---|
 | "That’s a cat!" (80% or more) | 84.2% | 99.0% of the time (98.9 to 99.1) |
 | "Maybe a cat?" (30–80%) | 12.1% | 69.6% (68.1 to 71.1) |
-| "Hmm… cat? Keep drawing." (under 30%) | 0.7% | 32.1% (26.1 to 38.7) |
+| "Hmm… cat?" (under 30%) | 0.7% | 32.1% (26.1 to 38.7) |
 | "Hmm, I don’t know that one." | 3.1% | n/a |
 
 ### Drawings of things it has no class for
@@ -223,7 +223,7 @@ Training took 26 minutes on the four CPU threads of the cloud machine this model
 
 `evaluate` measures the exported weights (with the NumPy forward pass the page's JavaScript is tested against), not the checkpoint, and refuses to run if `docs/model/` was exported from a different checkpoint, so the numbers in `reports/` are always those of the file the page loads.
 
-To change what the model recognizes, edit [`categories.txt`](categories.txt) (any of the dataset's [345 category names](all_categories.txt), spelled and capitalized as they are there; the download stops with the offending names otherwise), run `python -m doodle.make_fixture` to rebuild the test fixture, and repeat the steps above (the export stops and says so if the fixture was made for other classes). The page takes its list of things, and how many there are, from the exported `model.json`. Seeds are fixed, so a re-run on the same machine reproduces the same split and, on the same hardware and library versions, the same numbers.
+To change what the model recognizes, edit [`categories.txt`](categories.txt) (any of the dataset's [345 category names](all_categories.txt), spelled and capitalized as they are there; the download stops with the offending names otherwise), run `python -m doodle.make_fixture` to rebuild the test fixture, and repeat the steps above (the export stops and says so if the fixture was made for other classes). The page takes its list of things, and how many there are, from the exported `model.json`; bring the copy of that list in `docs/index.html` up to date as well (it is what the page shows before the model has arrived, and `npm test` fails while the two differ). Seeds are fixed, so a re-run on the same machine reproduces the same split and, on the same hardware and library versions, the same numbers.
 
 ## Tests
 
@@ -242,7 +242,7 @@ python -m unittest discover -s tests/py   # no network or dataset needed
 
 The JS tests need Node 22 or newer. Of the packages in `requirements.txt`, the Python tests need only NumPy; those that exercise training and export code are skipped when PyTorch is not installed.
 
-The browser tests open the demo and `selftest.html` in Chromium and fail on any console error or failed request. They draw a dataset drawing with the pointer and check that it is recognized and announced, that Undo makes the page take its answer back, that a first visit downloads under 300 KB, that a second visit works with the network switched off, that the model gives the same answers in a worker and without one, that what an earlier version kept for ONNX Runtime is deleted, that a model file which does not match `model.json` is refused and can be retried, and that a 6,000-point scribble does not stop the page from keeping up with the pen.
+The browser tests open the demo and `selftest.html` in Chromium and fail on any console error or failed request. They draw a dataset drawing with the pointer and check that it is recognized and announced, that Undo makes the page take its answer back, that a first visit downloads under 300 KB, that a second visit works with the network switched off, that the model gives the same answers in a worker and without one, that what an earlier version kept for ONNX Runtime is deleted, that a model file which does not match `model.json` is refused and can be retried (with the reason and the button on the first screen of a small phone), that a pen which leaves the pad does not change what the model is shown, that a headline too long for its line is set smaller rather than cut off, that nothing on the page moves while it loads, and that a 6,000-point scribble does not stop the page from keeping up with the pen.
 
 `python -m doodle.export` runs the parity check against PyTorch as part of every export. The GitHub Actions workflow in [`.github/workflows/smoke.yml`](.github/workflows/smoke.yml) runs the linters, the JS tests against the committed model, the browser tests and the Python unit tests, then renders a few unfinished drawings, trains for one epoch on a tiny subset, exports, checks parity, evaluates, and runs the JS tests again against that fresh model.
 

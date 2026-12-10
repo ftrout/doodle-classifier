@@ -76,5 +76,6 @@ export function headline(name, probability, { settled = true, unknown = false } 
   if (probability >= 0.3) {
     return { before: bare ? 'Maybe ' : `Maybe ${article(name)} `, after: '?' };
   }
-  return { before: 'Hmm… ', after: '? Keep drawing.' };
+  // Kept short, like every sentence here: the headline is one line (see style.css).
+  return { before: 'Hmm… ', after: '?' };
 }
