@@ -89,6 +89,8 @@ const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 // coordinate system: preprocess.js normalizes position and scale.
 let strokes = [];
 let undone = []; // strokes taken back with Undo, for Redo to put back
+let wiped = null; // what Clear (or a new challenge) took off the pad, for Undo to bring back: { strokes, raw }
+let wipes = 0; // how many times the pad has been wiped (see predict)
 let activePointer = null;
 let example = null; // the example being drawn on the pad right now, if one is (see watchExample)
 let engine = null; // runs the model, once it has loaded (engine.js)
@@ -172,7 +174,7 @@ function drawingChanged() {
   const empty = strokes.length === 0;
   hint.classList.toggle('hidden', !empty);
   // aria-disabled rather than disabled: a disabled button would drop keyboard focus.
-  setAttribute(undoButton, 'aria-disabled', String(empty));
+  setAttribute(undoButton, 'aria-disabled', String(empty && !wiped));
   setAttribute(redoButton, 'aria-disabled', String(undone.length === 0));
   setAttribute(clearButton, 'aria-disabled', String(empty));
   showExampleButton();
@@ -185,6 +187,7 @@ pad.addEventListener('pointerdown', (event) => {
   event.preventDefault();
   stopExample();
   undone = []; // a new stroke is a new history
+  wiped = null;
   activePointer = event.pointerId;
   try {
     pad.setPointerCapture(event.pointerId); // keep receiving moves if the finger leaves the pad
@@ -236,24 +239,46 @@ pad.addEventListener('pointerup', endStroke);
 pad.addEventListener('pointercancel', endStroke);
 pad.addEventListener('contextmenu', (event) => event.preventDefault());
 
-function clearDrawing() {
-  if (strokes.length === 0) return;
+// Takes everything off the pad. What was there is kept for one Undo: Clear is
+// next to Redo, and a thing in the list is one press from a new challenge.
+function wipePad() {
   stopExample();
+  wiped = strokes.length > 0 ? { strokes, raw } : null;
   strokes = [];
   undone = [];
   activePointer = null;
+  // The guess goes with the drawing, now and not a frame later: a challenge
+  // that starts here must not be won by what was on the pad before it.
+  wipes += 1;
+  raw = null;
   redraw();
+}
+
+function clearDrawing() {
+  if (strokes.length === 0) return;
+  wipePad();
   drawingChanged();
-  announce('Drawing cleared.');
+  announce('Drawing cleared.', true);
 }
 
 function undoStroke() {
-  if (activePointer !== null || strokes.length === 0) return;
+  if (activePointer !== null) return;
+  if (strokes.length === 0) {
+    if (!wiped) return;
+    // The drawing comes back. If a challenge took it, and has not begun, that goes too.
+    ({ strokes, raw } = wiped); // with the model's guess at it, so that the bars are back at once
+    wiped = null;
+    if (challenge.state === 'ready') endChallenge();
+    redraw();
+    drawingChanged();
+    announce('Drawing restored.', true);
+    return;
+  }
   stopExample();
   undone.push(strokes.pop());
   redraw();
   drawingChanged();
-  if (strokes.length === 0) announce('Drawing cleared.');
+  if (strokes.length === 0) announce('Drawing cleared.', true);
 }
 
 function redoStroke() {
@@ -270,8 +295,9 @@ document.addEventListener('keydown', (event) => {
   const modifier = event.metaKey || event.ctrlKey;
   if (!modifier || event.altKey) return;
   const key = event.key.toLowerCase();
-  // Ctrl+Z takes a stroke back; Ctrl+Shift+Z, or Ctrl+Y, puts it back.
-  if (key !== 'z' && !(key === 'y' && !event.shiftKey)) return;
+  // Ctrl+Z takes a stroke back; Ctrl+Shift+Z, or Ctrl+Y, puts it back. (⌘Y is
+  // left alone: in Safari it opens the history.)
+  if (key !== 'z' && !(key === 'y' && !event.shiftKey && !event.metaKey)) return;
   event.preventDefault();
   if (key === 'z' && !event.shiftKey) undoStroke();
   else redoStroke();
@@ -446,10 +472,14 @@ new ResizeObserver(fitHeadline).observe(guess);
 
 let announced = '';
 
-function announce(text) {
-  if (text === announced) return;
+// The guess is announced as it settles, which may be the same one many times
+// over: those are said once. Something that happened (`event`: the pad was
+// cleared, a challenge began) is said every time it happens, and a screen
+// reader only speaks text that changed, hence the space.
+function announce(text, event = false) {
+  if (text === announced && !event) return;
   announced = text;
-  announcer.textContent = text;
+  announcer.textContent = event && announcer.textContent === text ? `${text}\u00a0` : text;
 }
 
 const previewImage = previewCtx.createImageData(SIDE, SIDE); // reused for every frame
@@ -476,7 +506,9 @@ async function predict() {
     return;
   }
   const started = performance.now();
+  const wipesBefore = wipes;
   const { input, logits } = await engine.predict(drawn);
+  if (wipesBefore !== wipes) return; // the pad was wiped while the model looked: this is not its drawing
   showModelInput(input);
   raw = softmax(logits, temperature);
   // In a worker a prediction takes nothing from the pen, and the next one
@@ -586,11 +618,12 @@ function showChallenge() {
     chip?.classList.add('target');
     targetChip = chip;
   }
-  // Where the bars will be, while the pad is still empty.
-  setText(
-    emptyNote,
-    on && !over ? `${asked}. You have ${CHALLENGE_SECONDS} seconds, from your first stroke.` : EMPTY_NOTE,
-  );
+  // Where the bars will be, while the pad is empty: before the first stroke,
+  // or after everything was cleared with the clock running.
+  let note = EMPTY_NOTE;
+  if (state === 'ready') note = `${asked}. You have ${CHALLENGE_SECONDS} seconds, from your first stroke.`;
+  else if (state === 'running') note = `${asked}. The clock is running.`;
+  setText(emptyNote, note);
   challengeButton.hidden = on;
   setAttribute(challengeButton, 'aria-disabled', String(!engine)); // nothing to challenge with yet
   showExampleButton();
@@ -601,18 +634,23 @@ function stopClock() {
   clock = null;
 }
 
+// "Challenge me" and "Next" are gone once pressed, and so is the button that
+// ends a challenge. A keyboard's focus would go with them, back to the top of
+// the page; it is handed to a button that is still there.
+function moveFocus(had, from, to) {
+  if (from.includes(had)) to?.focus({ preventScroll: true });
+}
+
 function startChallenge(index) {
   if (!engine || !chips.has(index)) return;
-  stopExample();
+  const focused = document.activeElement; // before it is hidden
   stopClock();
-  strokes = [];
-  undone = [];
-  activePointer = null;
-  redraw();
+  wipePad();
   challenge.start(index);
   showChallenge();
+  moveFocus(focused, [challengeButton, taskNext], taskStop);
   drawingChanged();
-  announce(`${request(labels[index])}. You have ${CHALLENGE_SECONDS} seconds, from your first stroke.`);
+  announce(`${request(labels[index])}. You have ${CHALLENGE_SECONDS} seconds, from your first stroke.`, true);
   // A thing picked from the list, further down a phone's page, leaves the pad out of sight.
   const box = pad.getBoundingClientRect();
   if (box.top < 0 || box.bottom > window.innerHeight) {
@@ -625,9 +663,13 @@ function nextChallenge() {
 }
 
 function endChallenge() {
+  const asked = chips.get(challenge.target);
+  const focused = document.activeElement;
   stopClock();
   challenge.stop();
   showChallenge();
+  // "Challenge me" is back if the pad is empty; the thing that was asked for is always there.
+  moveFocus(focused, [taskStop, taskNext], strokes.length === 0 ? challengeButton : asked);
 }
 
 // The clock starts with the first stroke.
@@ -649,9 +691,9 @@ function challengeEnded(outcome) {
   if (outcome === 'won') {
     drawn.add(target);
     chips.get(target)?.classList.add('done');
-    announce(`Got it! The model saw ${name} in ${(challenge.took / 1000).toFixed(1)} seconds.`);
+    announce(`Got it! The model saw ${name} in ${(challenge.took / 1000).toFixed(1)} seconds.`, true);
   } else {
-    announce(`Time’s up. The model did not see ${name}.`);
+    announce(`Time’s up. The model did not see ${name}.`, true);
   }
   showChallenge();
 }
@@ -689,6 +731,9 @@ async function watchExample() {
   } catch (error) {
     console.warn('The examples could not be loaded:', error);
     examples = null;
+    // Said where a failed guess is said, and taken back by the next guess (see predict).
+    status.textContent = 'The example didn’t load. Try again when you are online.';
+    status.classList.add('error');
     return;
   }
   // The answer may have taken a while: the pad may be in use by now.
@@ -748,6 +793,7 @@ function playExample(drawing) {
   const duration = calm.matches ? 0 : Math.min(3200, 1000 + 220 * paths.length);
   const started = performance.now();
   undone = [];
+  wiped = null;
   example = { frame: 0 };
   const step = () => {
     const done = duration === 0 ? 1 : Math.min(1, (performance.now() - started) / duration);
@@ -800,7 +846,9 @@ async function start() {
     otherIndex = manifest.other_label ? labels.indexOf(manifest.other_label) : -1;
     buildChips();
     const took = Math.round(performance.now() - loadStarted);
-    readyMessage = `Model ready in ${took} ms. Runs on your device.`;
+    // One line on the narrowest phone, also after a slow download ("Ready in
+    // 12345 ms"): the list below must not move when this appears.
+    readyMessage = `Ready in ${took} ms. Runs on your device.`;
     status.textContent = readyMessage;
     dirty = strokes.length > 0; // classify anything drawn while loading
     showChallenge(); // the challenge and the example can be offered now
@@ -855,8 +903,8 @@ async function keepForOffline() {
       registration.active.postMessage({ type: 'keep', urls }, [channel.port2]);
     });
     if ((await kept)?.ok && !status.classList.contains('error')) {
-      // Kept short: the status is one line on a phone, and the layout counts on that.
-      readyMessage = readyMessage.replace('Model ready', 'Ready').replace('device.', 'device, offline too.');
+      // Shorter than what it replaces, so that it cannot take a line more.
+      readyMessage = readyMessage.replace('Runs on your device.', 'Works offline too.');
       status.textContent = readyMessage;
     }
   } catch (error) {

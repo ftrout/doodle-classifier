@@ -318,10 +318,15 @@ button {
   transition: border-color 0.15s, transform 0.05s, opacity 0.15s;
 }
 
-button:hover { border-color: var(--accent); }
+/* Only where there is a pointer that hovers: on a touch screen the last
+   button tapped would keep this until something else is tapped. */
+@media (hover: hover) {
+  button:hover { border-color: var(--accent); }
+  button[aria-disabled="true"]:hover { border-color: var(--line); }
+}
+
 button:active { transform: scale(0.97); }
 button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
-button[aria-disabled="true"]:hover { border-color: var(--line); }
 button[aria-disabled="true"]:active { transform: none; }
 button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 
@@ -406,7 +411,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
   align-items: center;
   gap: 6px;
   font-size: 0.85rem;
-  line-height: 22px;
+  line-height: max(22px, 1.3em); /* the second for a reader who has set large text */
   pointer-events: none; /* the pen draws through it, except on its buttons */
 }
 
@@ -461,6 +466,10 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
 /* Predictions ------------------------------------------------------------ */
 
 .results {
+  /* The height of one bar's row: 20px at the usual text size, more for a
+     reader who has set a larger one, whose letters would be cut otherwise. */
+  --row: max(20px, 1.235rem);
+  --rows: calc(5 * var(--row) + 4 * 6px);
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
@@ -474,14 +483,14 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
   gap: 6px;
   /* The height of the five rows app.js adds, held from the first paint so
      that nothing below moves when they arrive. */
-  min-height: 124px;
+  min-height: var(--rows);
 }
 
 .bars[hidden], .empty[hidden] { display: none; }
 
 /* Before there is a drawing: a line on what will be here, in the same space. */
 .empty {
-  min-height: 124px;
+  min-height: var(--rows);
   display: grid;
   align-content: center;
   justify-items: start;
@@ -499,7 +508,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
   align-items: center;
   gap: 10px;
   font-size: 0.95rem;
-  line-height: 20px;
+  line-height: var(--row);
 }
 
 .bar-label {
@@ -588,7 +597,7 @@ h2 {
   border-width: 1px;
   font-size: 0.86rem;
   font-weight: 400;
-  line-height: 20px;
+  line-height: max(20px, 1.3em);
   transition: background-color 0.2s, color 0.2s, border-color 0.2s;
 }
 

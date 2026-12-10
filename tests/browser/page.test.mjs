@@ -79,10 +79,12 @@ async function open(address, prepare = () => {}) {
 }
 
 const ready = (page) =>
-  page.waitForFunction(() => document.getElementById('status').textContent.includes('Runs on your device'), null, {
+  page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Ready in'), null, {
     timeout: 30_000,
   });
 const headline = (page) => page.textContent('#guess');
+/** Waits for what is under the pad ('empty' or 'bars'): the page shows it with its next frame. */
+const shown = (page, id) => page.waitForFunction((name) => !document.getElementById(name).hidden, id);
 
 /** Draws dataset strokes (coordinates 0..255) on the pad with the mouse. */
 async function draw(page, strokes) {
@@ -233,6 +235,11 @@ test('a stroke taken back with Undo can be put back with Redo, until something n
   await page.keyboard.press('Control+y');
   assert.deepEqual(await disabled(), ['false', 'true']);
   await settledOn(page, drawing.category);
+  // ⌘Y is Safari's "Show History", and is left to it.
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Meta+y');
+  assert.deepEqual(await disabled(), ['false', 'false']);
+  await page.keyboard.press('Control+y');
 
   // A new stroke after an undo is a new history: the stroke taken back is gone.
   await page.click('#undo');
@@ -341,7 +348,8 @@ test('a challenge: a thing to draw, a clock that starts with the first stroke, a
   const next = await page.textContent('#task-text');
   assert.match(next, /^Draw /);
   assert.notEqual(next, asked);
-  assert.equal(await page.getAttribute('#undo', 'aria-disabled'), 'true');
+  await shown(page, 'empty');
+  assert.equal(await page.getAttribute('#clear', 'aria-disabled'), 'true');
   assert.equal(await page.locator('#labels button.target').count(), 1);
   assert.equal(await chip.evaluate((node) => node.classList.contains('target')), false);
 
@@ -353,6 +361,174 @@ test('a challenge: a thing to draw, a clock that starts with the first stroke, a
   assert.equal(await chip.evaluate((node) => node.classList.contains('done')), true, 'what was drawn stays ticked');
   assert.deepEqual(problems, []);
   await context.close();
+});
+
+test('Undo brings back what Clear, or a new challenge, took off the pad', async () => {
+  const { context, page, problems } = await open('');
+  await ready(page);
+  const other = manifest.labels.find((name) => name !== drawing.category && name !== manifest.other_label);
+  const chip = page.locator('#labels button', { hasText: new RegExp(`^${other}$`) });
+  const line = async () => {
+    const box = await page.locator('#pad').boundingBox();
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5, { steps: 3 });
+    await page.mouse.up();
+  };
+  await draw(page, drawing.strokes);
+  await settledOn(page, drawing.category);
+  const whole = await headline(page);
+
+  // Clear is next to Redo, and easily pressed by mistake.
+  await page.click('#clear');
+  await page.waitForFunction(() => document.getElementById('guess').textContent === 'Draw something…');
+  assert.equal(await page.getAttribute('#undo', 'aria-disabled'), 'false');
+  await page.click('#undo');
+  assert.equal(await page.textContent('#announce'), 'Drawing restored.');
+  await shown(page, 'bars');
+  await settledOn(page, drawing.category);
+  assert.equal(await headline(page), whole);
+
+  // A thing in the list is one press from a new challenge, which starts on an
+  // empty pad. Undo takes that press back: the drawing, and no challenge.
+  await chip.click();
+  assert.equal(await page.isVisible('#task'), true);
+  await shown(page, 'empty');
+  await page.keyboard.press('Control+z');
+  assert.equal(await page.isHidden('#task'), true);
+  await settledOn(page, drawing.category);
+  assert.equal(await headline(page), whole);
+
+  // Once something new is drawn, what was cleared is gone: Undo takes the new stroke and no more.
+  await page.click('#clear');
+  await line();
+  await page.click('#undo');
+  assert.equal(await page.getAttribute('#undo', 'aria-disabled'), 'true');
+  // Said again when it happens again (the space is what makes a screen reader say it).
+  assert.equal(await page.textContent('#announce'), 'Drawing cleared.\u00a0');
+
+  // In a challenge that has begun, a cleared pad says the clock is running,
+  // and Undo brings the stroke back and leaves the challenge on.
+  await chip.click();
+  await line();
+  await page.click('#clear');
+  assert.match(await page.textContent('#empty-note'), /The clock is running\.$/);
+  await page.click('#undo');
+  assert.equal(await page.isVisible('#task'), true);
+  await shown(page, 'bars');
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('the keyboard keeps its place when a challenge button is pressed and goes away', async () => {
+  const { context, page, problems } = await open('');
+  await ready(page);
+  // Two frames on: a browser takes the focus from a hidden button when it next draws the page.
+  const focused = () =>
+    page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const node = document.activeElement;
+              resolve(node === document.body ? 'nothing' : node.id || node.textContent);
+            }),
+          );
+        }),
+    );
+  await page.focus('#challenge');
+  await page.keyboard.press('Enter');
+  assert.equal(await focused(), 'task-stop');
+  await page.keyboard.press('Enter');
+  assert.equal(await focused(), 'challenge', '"Challenge me" is back on an empty pad');
+
+  const chip = page.locator('#labels button', { hasText: new RegExp(`^${drawing.category}$`) });
+  await chip.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await focused(), drawing.category, 'a thing in the list stays where it is');
+  await draw(page, drawing.strokes);
+  await page.waitForFunction(() => !document.getElementById('task-next').hidden, null, { timeout: 15_000 });
+  await page.focus('#task-next');
+  await page.keyboard.press('Enter');
+  assert.equal(await focused(), 'task-stop');
+
+  // Ended with a drawing on the pad, where there is no "Challenge me": the thing that was asked for.
+  const asked = (await page.textContent('#task-text')).replace(/^Draw (an? )?/, '');
+  const box = await page.locator('#pad').boundingBox();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5, { steps: 3 });
+  await page.mouse.up();
+  await page.focus('#task-stop');
+  await page.keyboard.press('Enter');
+  assert.equal(await focused(), asked);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('an example that cannot be loaded says so', async () => {
+  // No service worker, which would answer from its own copy.
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  const page = await context.newPage();
+  await page.goto(server.url);
+  await ready(page);
+  const readyMessage = await page.textContent('#status');
+  await page.route('**/examples.json', (route) => route.abort());
+  await page.click('#example');
+  await page.waitForFunction(() => document.getElementById('status').classList.contains('error'));
+  assert.match(await page.textContent('#status'), /^The example didn’t load\./);
+  assert.equal(await page.isVisible('#example'), true, 'it can be tried again');
+
+  await page.unroute('**/examples.json');
+  await page.click('#example');
+  await page.waitForFunction(() => !document.getElementById('status').classList.contains('error'), null, {
+    timeout: 15_000,
+  });
+  assert.equal(await page.textContent('#status'), readyMessage);
+  assert.equal(await page.isVisible('#bars'), true);
+  await context.close();
+});
+
+test('with large text set in the browser, no letter is cut and nothing moves when the bars come', async () => {
+  const { context, page, problems } = await open('');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(page);
+  // What a browser's "very large" text setting does. (The page's policy allows no style from here but this.)
+  await page.evaluate(() => document.documentElement.style.setProperty('font-size', '24px'));
+  const below = () => page.evaluate(() => Math.round(document.getElementById('status').getBoundingClientRect().top));
+  const before = await below();
+  await draw(page, drawing.strokes);
+  await settledOn(page, drawing.category);
+  assert.equal(await below(), before, 'the bars take the room the line before them had');
+  const cut = await page
+    .locator('.bar-label, #task-text')
+    .evaluateAll((nodes) =>
+      nodes.filter((node) => node.scrollHeight > node.clientHeight).map((node) => node.textContent),
+    );
+  assert.deepEqual(cut, [], 'letters cut off at the bottom');
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('on a touch screen a tapped button does not keep its hover colour', async () => {
+  const colours = async (options) => {
+    const context = await browser.newContext(options);
+    const page = await context.newPage();
+    await page.goto(server.url);
+    await ready(page);
+    const chip = page.locator('#labels button').first();
+    const colour = () => chip.evaluate((node) => getComputedStyle(node).borderTopColor);
+    const idle = await colour();
+    await chip.hover();
+    await page.waitForTimeout(400); // the colour is eased in
+    const hovered = await colour();
+    await context.close();
+    return { idle, hovered };
+  };
+  const mouse = await colours({});
+  assert.notEqual(mouse.hovered, mouse.idle, 'a mouse over a button shows');
+  const touch = await colours({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  assert.equal(touch.hovered, touch.idle);
 });
 
 test('a challenge is lost when its twenty seconds are up', async () => {
@@ -650,17 +826,28 @@ test('a headline too long for its line is set smaller, not cut off, and the pad 
 test('nothing on the page moves while it loads', async () => {
   for (const viewport of [
     { width: 1280, height: 800 },
+    { width: 800, height: 600 },
     { width: 390, height: 844 },
+    { width: 320, height: 568 },
   ]) {
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
-    // On a slow connection the page is painted before its script has arrived.
+    // On a slow connection the page is painted before its script has arrived,
+    // and the model takes long enough for the page to say that it is loading.
     await page.route('**/app.js', async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 400));
       await route.continue();
     });
+    await page.route(`**/model/${manifest.file}*`, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      await route.continue();
+    });
     await page.goto(server.url);
-    await ready(page);
+    // To the last thing the page says about itself: that it has been kept for offline use.
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('offline too'), null, {
+      timeout: 30_000,
+    });
+    assert.match(await page.textContent('#status'), /^Ready in \d{4,} ms\./, 'a slow load, with a long number to say');
     const shift = await page.evaluate(
       () =>
         new Promise((resolve) => {
@@ -673,7 +860,7 @@ test('nothing on the page moves while it loads', async () => {
     );
     assert.equal(shift, 0, `layout shift of ${shift} at ${viewport.width}x${viewport.height}`);
     // The list of things is beside the pad where there is room, on the first screen.
-    if (viewport.width >= 780) {
+    if (viewport.width >= 780 && viewport.height >= 800) {
       const list = await page.locator('.vocab').boundingBox();
       assert.ok(list.y + list.height <= viewport.height, `the list ends at ${list.y + list.height}`);
     }
