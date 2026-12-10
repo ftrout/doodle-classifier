@@ -1,9 +1,34 @@
 {
-  "format": 1,
-  "file": "doodle.onnx",
-  "sha256": "397353f21a06639684b1dd3d21d52ab2687f450adf0e93016bea101d5684bdce",
-  "size_bytes": 189896,
-  "precision": "int8",
+  "format": 2,
+  "file": "doodle.bin",
+  "sha256": "5bd4066f3157319771fc86b926dda13c2d6122bc6c8c6c1525762f66f0b5b8d9",
+  "size_bytes": 177176,
+  "weights": "int8, one float32 scale per output; arithmetic in float32",
+  "layers": [
+    {
+      "kind": "conv3x3",
+      "in": 1,
+      "out": 32,
+      "pool": true
+    },
+    {
+      "kind": "conv3x3",
+      "in": 32,
+      "out": 64,
+      "pool": true
+    },
+    {
+      "kind": "conv3x3",
+      "in": 64,
+      "out": 256,
+      "pool": false
+    },
+    {
+      "kind": "linear",
+      "in": 256,
+      "out": 31
+    }
+  ],
   "labels": [
     "cat",
     "fish",
@@ -41,36 +66,30 @@
   "temperature": 0.68,
   "checkpoint_sha256": "6bf26a9cfdc58940b82c4a5bb09ea55504c3f9f1e3b12c90d638b9617a45469b",
   "calibration_error": {
-    "raw": 0.0848481393508613,
-    "with_temperature": 0.014046882716566369
+    "raw": 0.08536344538033008,
+    "with_temperature": 0.014509967007736397
   },
-  "opset": 20,
   "test_images": 30000,
   "test_accuracy": {
     "pytorch": 0.9194,
-    "onnx_fp32": 0.9194,
-    "onnx_int8": 0.9187333333333333
+    "folded": 0.9194,
+    "shipped": 0.9193333333333333
   },
   "test_accuracy_ci95": {
     "pytorch": [
       0.9162655730351125,
       0.9224270295814804
     ],
-    "onnx_fp32": [
-      0.9162655730351125,
-      0.9224270295814804
-    ],
-    "onnx_int8": [
-      0.915587403896154,
-      0.9217720361030225
+    "shipped": [
+      0.9161977533297748,
+      0.9223615330250764
     ]
   },
   "parity": {
     "samples": 1000,
-    "fp32_max_logit_diff": 5.245208740234375e-06,
-    "fp32_top1_agreement": 1.0,
-    "int8_top1_agreement": 0.995
+    "folded_max_logit_diff": 5.7220458984375e-06,
+    "folded_top1_agreement": 1.0,
+    "shipped_top1_agreement": 0.998
   },
-  "fp32_size_bytes": 702371,
-  "int8_size_bytes": 189896
+  "float32_size_bytes": 697980
 }

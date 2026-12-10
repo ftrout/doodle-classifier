@@ -1,10 +1,10 @@
-// Proves the browser preprocessing matches the training data.
+// Proves the browser preprocessing and forward pass match the training side.
 //
 // Real Quick, Draw! drawings go through the same JavaScript the demo ships
-// (docs/preprocess.js) and the same ONNX model, and the results are compared
-// with what Python computed for the official bitmaps (docs/model/parity_fixture.json,
-// written by `python -m doodle.export`). The model and its labels are the ones
-// named in docs/model/model.json, as on the page.
+// (docs/preprocess.js, docs/net.js) and the same weight file, and the results
+// are compared with what Python computed for the official bitmaps
+// (docs/model/parity_fixture.json, written by `python -m doodle.export`). The
+// model and its labels are the ones named in docs/model/model.json, as on the page.
 //
 //   npm test
 //   DOODLE_MODEL_DIR=build/smoke npm test   # test a different export
@@ -16,8 +16,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import ort from 'onnxruntime-node';
-
+import { createNet, MANIFEST_FORMAT } from '../../docs/net.js';
 import {
   bitmapToInput,
   normalizeStrokes,
@@ -35,37 +34,33 @@ const modelDir = path.resolve(root, process.env.DOODLE_MODEL_DIR ?? 'docs/model'
 // Thresholds. Measured values are printed by each test.
 const MAX_MEAN_PIXEL_ERROR = 3.0; // per drawing, out of 255, renderer only
 const MAX_MEAN_PIXEL_ERROR_FULL_PATH = 8.0; // per drawing, out of 255, after re-simplifying
-const MAX_LOGIT_DIFF_BITMAP_PATH = 1e-3; // JS runtime vs Python runtime, identical input
+const MAX_LOGIT_DIFF_BITMAP_PATH = 1e-3; // net.js vs doodle/runtime.py, identical input and weights
 // CI loosens this for its one-epoch smoke model, whose predictions are often near-ties.
 const MIN_TOP1_AGREEMENT_STROKE_PATH = Number(process.env.DOODLE_MIN_STROKE_AGREEMENT ?? 0.95);
 
 const fixture = JSON.parse(await readFile(path.join(modelDir, 'parity_fixture.json'), 'utf8'));
 const manifest = JSON.parse(await readFile(path.join(modelDir, 'model.json'), 'utf8'));
 const { labels } = manifest;
-const session = await ort.InferenceSession.create(path.join(modelDir, manifest.file));
+const weights = await readFile(path.join(modelDir, manifest.file));
+const net = createNet(manifest, weights.buffer.slice(weights.byteOffset, weights.byteOffset + weights.byteLength));
 const samples = fixture.samples.map((sample) => ({
   ...sample,
   bitmapBytes: new Uint8Array(Buffer.from(sample.bitmap, 'base64')),
 }));
 
-async function predict(input) {
-  const tensor = new ort.Tensor('float32', input, [1, 1, SIDE, SIDE]);
-  const output = await session.run({ [session.inputNames[0]]: tensor });
-  return Array.from(output[session.outputNames[0]].data);
-}
+const predict = (input) => Array.from(net.run(input));
 
 const argmax = (values) => topK(values, 1)[0].index;
 
-test('model.json describes the model file beside it', async () => {
-  assert.equal(manifest.format, 1);
-  const bytes = await readFile(path.join(modelDir, manifest.file));
-  assert.equal(createHash('sha256').update(bytes).digest('hex'), manifest.sha256, 'sha256 of the model file');
-  assert.equal(bytes.length, manifest.size_bytes);
+test('model.json describes the model file beside it', () => {
+  assert.equal(manifest.format, MANIFEST_FORMAT);
+  assert.equal(createHash('sha256').update(weights).digest('hex'), manifest.sha256, 'sha256 of the model file');
+  assert.equal(weights.length, manifest.size_bytes);
   assert.ok(manifest.temperature > 0);
   assert.equal(new Set(labels).size, labels.length, 'labels are distinct');
   if (manifest.other_label !== null) assert.ok(labels.includes(manifest.other_label));
-  const outputs = await predict(new Float32Array(SIDE * SIDE));
-  assert.equal(outputs.length, labels.length, 'one label per model output');
+  assert.equal(net.outputs, labels.length, 'one label per model output');
+  assert.equal(predict(new Float32Array(SIDE * SIDE)).length, labels.length);
 });
 
 test('fixture is usable', () => {
@@ -128,10 +123,10 @@ test('the full drawing path (normalize + simplify + render) stays close to the o
   t.diagnostic(`mean pixel error ${(total / samples.length).toFixed(3)}/255, worst drawing ${worst.toFixed(3)}/255`);
 });
 
-test('Test A: dataset bitmaps through the JS tensor path match Python', async (t) => {
+test('Test A: dataset bitmaps through the JS forward pass match Python', (t) => {
   let worstDiff = 0;
   for (const sample of samples) {
-    const logits = await predict(bitmapToInput(sample.bitmapBytes));
+    const logits = predict(bitmapToInput(sample.bitmapBytes));
     const diff = Math.max(...logits.map((value, i) => Math.abs(value - sample.expected_logits[i])));
     worstDiff = Math.max(worstDiff, diff);
     assert.equal(argmax(logits), argmax(sample.expected_logits), `${sample.category} #${sample.row}: top-1 differs`);
@@ -140,13 +135,13 @@ test('Test A: dataset bitmaps through the JS tensor path match Python', async (t
   t.diagnostic(`${samples.length} bitmaps, identical top-1, max |logit diff| ${worstDiff.toExponential(2)}`);
 });
 
-test('Test B: dataset strokes through the full JS drawing path match Python on the official bitmap', async (t) => {
+test('Test B: dataset strokes through the full JS drawing path match Python on the official bitmap', (t) => {
   let agree = 0,
     worstProbDiff = 0,
     correct = 0;
   const disagreements = [];
   for (const sample of samples) {
-    const logits = await predict(strokesToInput(sample.strokes));
+    const logits = predict(strokesToInput(sample.strokes));
     const got = softmax(logits);
     const want = softmax(sample.expected_logits);
     worstProbDiff = Math.max(worstProbDiff, ...got.map((value, i) => Math.abs(value - want[i])));

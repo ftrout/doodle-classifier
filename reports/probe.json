@@ -1,8 +1,8 @@
 {
   "drawings": 1500,
   "model": {
-    "precision": "int8",
-    "size_bytes": 189896,
+    "weights": "int8, one float32 scale per output; arithmetic in float32",
+    "size_bytes": 177176,
     "temperature": 0.68,
     "other_label": "something else"
   },
@@ -11,9 +11,9 @@
     "mirrored": 90.2,
     "tilted 10°": 90.1,
     "tilted 20°": 86.6,
-    "tilted 30°": 72,
-    "stretched 1.5× wide": 85.6,
-    "stretched 1.5× tall": 85.9
+    "tilted 30°": 72.2,
+    "stretched 1.5× wide": 85.4,
+    "stretched 1.5× tall": 86
   },
   "finished_drawings_top1_percent_ci95": {
     "as drawn": [
@@ -30,22 +30,22 @@
     ],
     "tilted 20°": [
       85.3,
-      87.8
+      87.7
     ],
     "tilted 30°": [
-      70.4,
-      73.6
+      70.5,
+      73.7
     ],
     "stretched 1.5× wide": [
-      83.7,
-      87.3
+      83.5,
+      87.1
     ],
     "stretched 1.5× tall": [
-      84.1,
-      87.6
+      84.2,
+      87.7
     ]
   },
-  "finished_drawings_called_something_else_percent": 4,
+  "finished_drawings_called_something_else_percent": 3.7,
   "while_drawing": {
     "steadied (the page)": {
       "drawings_where_a_wrong_answer_was_stated_as_fact_percent": 3,
@@ -53,9 +53,9 @@
         2.2,
         4
       ],
-      "headline_changes_per_drawing": 5.9,
+      "headline_changes_per_drawing": 5.8,
       "final_guess_right_percent": 90.9,
-      "final_guess_right_and_stated_as_fact_percent": 81.7,
+      "final_guess_right_and_stated_as_fact_percent": 81.6,
       "final_guess_right_and_stated_as_fact_percent_ci95": [
         79.6,
         83.5
@@ -63,14 +63,14 @@
       "median_ms_from_last_stroke_to_final_headline": 836
     },
     "every frame as it comes": {
-      "drawings_where_a_wrong_answer_was_stated_as_fact_percent": 34.5,
+      "drawings_where_a_wrong_answer_was_stated_as_fact_percent": 34.1,
       "drawings_where_a_wrong_answer_was_stated_as_fact_percent_ci95": [
-        32.1,
-        36.9
+        31.8,
+        36.6
       ],
-      "headline_changes_per_drawing": 19,
+      "headline_changes_per_drawing": 18.9,
       "final_guess_right_percent": 90.9,
-      "final_guess_right_and_stated_as_fact_percent": 81.7,
+      "final_guess_right_and_stated_as_fact_percent": 81.6,
       "final_guess_right_and_stated_as_fact_percent_ci95": [
         79.6,
         83.5

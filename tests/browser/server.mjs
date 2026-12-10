@@ -1,6 +1,5 @@
 // A static file server for docs/, for the browser tests. Like GitHub Pages it
-// sends the right Content-Type for .wasm (the runtime needs it to compile while
-// downloading) and an ETag for every file.
+// sends a Content-Type browsers accept for scripts and an ETag for every file.
 
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -15,8 +14,6 @@ const TYPES = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json',
-  '.wasm': 'application/wasm',
-  '.onnx': 'application/octet-stream',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',

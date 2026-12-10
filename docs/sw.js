@@ -1,22 +1,24 @@
-// Service worker: keeps a copy of the page, the runtime and the model, so that
-// the demo opens without a network and never downloads the 4 MB runtime twice.
+// Service worker: keeps a copy of the page and the model, so that the demo
+// opens without a network.
 //
 // Two kinds of file, two rules:
 //
 //   - The page's own files (HTML, CSS, scripts, model.json) come from the
 //     network whenever there is one, exactly as they would without a service
 //     worker, and from the copy kept here when there is not.
-//   - The runtime in vendor/ and anything with a version in its address
-//     (the model, "?v=<hash>") come from the copy kept here. The runtime's
-//     files are checked against the server afterwards and replaced together,
-//     so that they always belong to the same release; a new release is used
-//     from the next visit.
+//   - A file with a version in its address (the model, "?v=<hash>") never
+//     changes, so it comes from the copy kept here.
 //
 // Only this site's own files are handled; nothing here talks to another host.
 
 const CACHE = 'doodle-classifier-v1';
-const STAGING = `${CACHE}-incoming`; // a runtime release while it is being downloaded
 const scope = new URL(self.registration.scope);
+
+// What earlier versions of the page kept and this one has no use for: ONNX
+// Runtime Web (15 MB of it) and its model, from before the page computed the
+// network itself. They are let go when this worker takes over.
+const isRetired = (url) =>
+  url.pathname.startsWith(`${scope.pathname}vendor/`) || /\/(?:preload\.js|doodle\.onnx)$/.test(url.pathname);
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -26,17 +28,16 @@ self.addEventListener('activate', (event) => {
       for (const name of await caches.keys()) {
         if (name.startsWith('doodle-classifier-') && name !== CACHE) await caches.delete(name);
       }
+      const cache = await caches.open(CACHE);
+      for (const request of await cache.keys()) {
+        if (isRetired(new URL(request.url))) await cache.delete(request);
+      }
       await self.clients.claim();
     })(),
   );
 });
 
-const isRuntime = (url) => url.pathname.startsWith(`${scope.pathname}vendor/`);
 const isVersioned = (url) => url.searchParams.has('v');
-
-// What a response is a copy of, as far as the server says.
-const version = (response) =>
-  `${response.headers.get('etag')}|${response.headers.get('last-modified')}|${response.headers.get('content-length')}`;
 
 async function keep(cache, request, response) {
   if (response.status !== 200 || response.type !== 'basic') return;
@@ -58,63 +59,12 @@ async function fromNetwork(cache, request) {
   return response;
 }
 
-// Ask the server about the runtime's files again and, if it has another
-// release, replace the kept ones all together: a script from one release would
-// not run with the WebAssembly file of another. Unchanged files cost one small
-// request each; they are not downloaded again.
-async function refreshRuntime(cache) {
-  const fresh = [];
-  let changed = false;
-  for (const request of await cache.keys()) {
-    if (!isRuntime(new URL(request.url))) continue;
-    const response = await fetch(request.url, { cache: 'no-cache' });
-    fresh.push([request, response]);
-    if (response.status !== 200 || response.type !== 'basic') {
-      changed = false; // One file cannot be had: keep the release that is here, whole.
-      break;
-    }
-    if (version(response) !== version(await cache.match(request))) changed = true;
-  }
-  if (!changed) {
-    for (const [, response] of fresh) await response.body?.cancel();
-    return;
-  }
-  // Every file is downloaded in full, into a cache of its own, before the first one is replaced.
-  const staging = await caches.open(STAGING);
-  try {
-    for (const [request, response] of fresh) await staging.put(request, response);
-    for (const [request] of fresh) await cache.put(request, await staging.match(request));
-  } finally {
-    await caches.delete(STAGING);
-  }
-}
-
-let runtimeCheck = null;
-
-/** One check at a time, however many of the runtime's files the page asks for. */
-function checkRuntime(cache) {
-  runtimeCheck ??= refreshRuntime(cache)
-    .catch(() => {}) // Offline: the copies stay as they are.
-    .finally(() => {
-      runtimeCheck = null;
-    });
-  return runtimeCheck;
-}
-
-async function respond(event) {
-  const { request } = event;
+async function respond(request) {
   const url = new URL(request.url);
   const cache = await caches.open(CACHE);
   // "reload" is the page asking for the file past every cache (see downloadModel in app.js).
-  const pinned = (isRuntime(url) || isVersioned(url)) && request.cache !== 'reload';
-
-  if (pinned) {
-    const kept = await cache.match(request.url);
-    if (kept) {
-      if (isRuntime(url)) event.waitUntil(checkRuntime(cache));
-      return kept;
-    }
-    return fromNetwork(cache, request);
+  if (isVersioned(url) && request.cache !== 'reload') {
+    return (await cache.match(request.url)) ?? fromNetwork(cache, request);
   }
 
   try {
@@ -132,7 +82,7 @@ async function respond(event) {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET' || !request.url.startsWith(scope.href)) return;
-  event.respondWith(respond(event));
+  event.respondWith(respond(request));
 });
 
 // On a first visit the page has loaded everything before this worker starts.
@@ -154,14 +104,6 @@ self.addEventListener('message', (event) => {
         } catch {
           ok = false;
         }
-      }
-      // Files of a runtime release the page no longer loads are let go.
-      const loaded = new Set(event.data.urls);
-      const runtimeLoaded = event.data.urls.some(
-        (address) => typeof address === 'string' && isRuntime(new URL(address)),
-      );
-      for (const request of runtimeLoaded ? await cache.keys() : []) {
-        if (isRuntime(new URL(request.url)) && !loaded.has(request.url)) await cache.delete(request);
       }
       event.ports[0]?.postMessage({ ok });
     })(),

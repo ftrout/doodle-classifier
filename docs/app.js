@@ -1,12 +1,14 @@
-// Doodle Classifier demo: drawing pad + live inference with ONNX Runtime Web.
-// `ort` is the global from the ONNX Runtime Web script tag in index.html.
+// Doodle Classifier demo: a drawing pad and live guesses from a small neural
+// network. The network is computed by this page's own code (net.js, run by
+// engine.js); there is no machine-learning runtime to download.
 
+import { createEngine } from './engine.js';
+import { MANIFEST_FORMAT } from './net.js';
 import { headline } from './phrasing.js';
-import { SIDE, softmax, strokesToInput, topK } from './preprocess.js';
+import { SIDE, softmax, topK } from './preprocess.js';
 import { createSteadyGuess } from './steady.js';
 
 const MANIFEST_URL = 'model/model.json';
-const MANIFEST_FORMAT = 1;
 const TOP_K = 5;
 
 async function fetchOk(url, cache = 'default') {
@@ -45,7 +47,7 @@ async function downloadModel() {
   throw new Error('the model file does not match its description (model.json)');
 }
 
-// Start the small downloads straight away; they do not need the runtime.
+// Start the downloads straight away.
 let loadStarted = performance.now();
 let modelDownload = downloadModel();
 // A rejection is reported from start(); this stops an "unhandled" warning first.
@@ -73,7 +75,7 @@ const previewCtx = preview.getContext('2d');
 // coordinate system: preprocess.js normalizes position and scale.
 let strokes = [];
 let activePointer = null;
-let session = null;
+let engine = null; // runs the model, once it has loaded (engine.js)
 let labels = [];
 let otherIndex = -1; // the model's "something else" output, if it has one
 let temperature = 1; // divides the logits so the percentages shown are calibrated
@@ -340,7 +342,7 @@ function announce(text) {
 }
 
 const previewImage = previewCtx.createImageData(SIDE, SIDE); // reused for every frame
-const SLOW_PREDICTION_MS = 4; // a quarter of a frame at 60 Hz
+const SLOW_PREDICTION_MS = 4; // a quarter of a frame at 60 Hz, for a prediction made on the page itself
 
 function showModelInput(input) {
   const pixels = previewImage.data;
@@ -354,12 +356,6 @@ function showModelInput(input) {
   previewCtx.putImageData(previewImage, 0, 0);
 }
 
-async function runModel(input) {
-  const feeds = { [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 1, SIDE, SIDE]) };
-  const output = await session.run(feeds);
-  return output[session.outputNames[0]].data;
-}
-
 async function predict() {
   const drawn = strokes.filter(([xs]) => xs.length > 0);
   if (drawn.length === 0) {
@@ -368,16 +364,15 @@ async function predict() {
     return;
   }
   const started = performance.now();
-  const input = strokesToInput(drawn);
+  const { input, logits } = await engine.predict(drawn);
   showModelInput(input);
-  raw = softmax(await runModel(input), temperature);
-  // The whole drawing is rendered again for every prediction, which takes a
-  // fraction of a millisecond for a doodle but grows with the number of lines
-  // in it. A prediction that took long is followed by a pause three times as
-  // long, so that even a page-filling scribble leaves most of each frame to
-  // the pen.
+  raw = softmax(logits, temperature);
+  // In a worker a prediction takes nothing from the pen, and the next one
+  // starts as soon as this one is back. Without a worker it is made right
+  // here, between two pen moves, so one that took long is followed by a pause
+  // three times as long: most of each frame is then left to the pen.
   const cost = performance.now() - started;
-  predictAfter = cost > SLOW_PREDICTION_MS ? performance.now() + 3 * cost : 0;
+  predictAfter = !engine.worker && cost > SLOW_PREDICTION_MS ? performance.now() + 3 * cost : 0;
   // A failed frame says so below the bars; once inference works again, stop saying it.
   if (status.classList.contains('error')) {
     status.classList.remove('error');
@@ -388,7 +383,7 @@ async function predict() {
 // Draws the current guess. Returns true while it is still changing on its own
 // (bars easing towards the model output, or a guess waiting to settle).
 function render(now) {
-  if (!session) return false;
+  if (!engine) return false;
   if (raw === null) {
     steady.reset();
     showBars(null);
@@ -426,7 +421,7 @@ function requestTick() {
 
 function tick(now) {
   frameQueued = false;
-  if (dirty && !busy && session && performance.now() >= predictAfter) {
+  if (dirty && !busy && engine && performance.now() >= predictAfter) {
     dirty = false;
     busy = true;
     predict()
@@ -441,15 +436,12 @@ function tick(now) {
       });
   }
   // While the model is still loading there is nothing to run yet; start() ticks again.
-  if (render(now) || (dirty && session)) requestTick();
+  if (render(now) || (dirty && engine)) requestTick();
 }
 
 // ------------------------------------------------------------------ start ---
 
 let barsBuilt = false;
-// After a failure inside the runtime (its .wasm did not arrive, say) it cannot be started a second time on the
-// same page, so "Try again" then loads the page again. A failed download of the model is simply repeated.
-let reloadToRetry = false;
 
 async function start() {
   if (!barsBuilt) {
@@ -460,34 +452,21 @@ async function start() {
   loading.hidden = false;
   retryButton.hidden = true;
   status.classList.remove('error');
-  // Drawing works while the model loads; say when the wait is the big download.
+  // Drawing works while the model loads; say so when the download is a slow one.
   const slow = setTimeout(() => {
     guess.textContent = 'Loading the model…';
-    status.textContent = 'Downloading the runtime (first visit only)…';
+    status.textContent = 'Downloading the model…';
   }, 1000);
   try {
-    if (typeof ort === 'undefined') throw new Error('ONNX Runtime Web did not load');
-    // GitHub Pages cannot send the cross-origin isolation headers that WASM
-    // threads need, and this model is tiny, so run single-threaded.
-    ort.env.wasm.numThreads = 1;
-    // Fetch the runtime's .wasm from the folder its script came from (vendor/onnxruntime-web/).
-    ort.env.wasm.wasmPaths = new URL('.', document.getElementById('ort-runtime').src).href;
-
     const { manifest, bytes } = await modelDownload;
-    reloadToRetry = true;
-    const loaded = await ort.InferenceSession.create(new Uint8Array(bytes), {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    });
-    // One run on an empty image: it warms the runtime up, and it shows how many
-    // outputs the model really has. A model with a different number of outputs
-    // than there are labels would put the wrong name on every guess.
-    session = loaded;
-    const outputs = (await runModel(new Float32Array(SIDE * SIDE))).length;
-    if (outputs !== manifest.labels.length) {
-      session = null;
-      throw new Error(`the model has ${outputs} outputs but model.json names ${manifest.labels.length}`);
+    const loaded = await createEngine(manifest, bytes);
+    // A model with a different number of outputs than there are labels would
+    // put the wrong name on every guess.
+    if (loaded.outputs !== manifest.labels.length) {
+      loaded.close();
+      throw new Error(`the model has ${loaded.outputs} outputs but model.json names ${manifest.labels.length}`);
     }
+    engine = loaded;
     labels = manifest.labels;
     temperature = manifest.temperature > 0 ? manifest.temperature : 1;
     otherIndex = manifest.other_label ? labels.indexOf(manifest.other_label) : -1;
@@ -497,7 +476,6 @@ async function start() {
     status.textContent = readyMessage;
     dirty = strokes.length > 0; // classify anything drawn while loading
     requestTick();
-    reloadToRetry = false;
     keepForOffline();
   } catch (error) {
     console.error(error);
@@ -512,11 +490,6 @@ async function start() {
 }
 
 retryButton.addEventListener('click', () => {
-  // Without the runtime's script there is nothing to retry with either.
-  if (typeof ort === 'undefined' || reloadToRetry) {
-    location.reload();
-    return;
-  }
   guess.textContent = 'Loading the model…';
   loadStarted = performance.now();
   modelDownload = downloadModel();
@@ -526,17 +499,19 @@ retryButton.addEventListener('click', () => {
 
 // ---------------------------------------------------------------- offline ---
 
-// sw.js keeps a copy of the page, the runtime and the model, so that a later
-// visit needs no network at all. On a first visit the service worker starts
-// after everything has been fetched, so it is told what this page loaded and
-// takes those files from the browser's cache.
+// sw.js keeps a copy of the page and the model, so that a later visit needs no
+// network at all. On a first visit the service worker starts after everything
+// has been fetched, so it is told what this page loaded and takes those files
+// from the browser's cache. worker.js is added in case the browser's list
+// leaves a worker's script out; what the worker imports, this page imports too.
 async function keepForOffline() {
   if (!('serviceWorker' in navigator)) return;
   try {
     await navigator.serviceWorker.register('sw.js');
     const registration = await navigator.serviceWorker.ready;
     const loaded = performance.getEntriesByType('resource').map((entry) => entry.name);
-    const urls = [...new Set([location.href.split('#')[0], ...loaded])].filter((url) =>
+    const worker = new URL('worker.js', import.meta.url).href;
+    const urls = [...new Set([location.href.split('#')[0], worker, ...loaded])].filter((url) =>
       url.startsWith(location.origin),
     );
     const kept = new Promise((resolve) => {

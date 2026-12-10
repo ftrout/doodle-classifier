@@ -1,5 +1,5 @@
 // What does a visitor experience? Replays real, timestamped Quick, Draw!
-// drawings through the page's own code (docs/preprocess.js, steady.js,
+// drawings through the page's own code (docs/preprocess.js, net.js, steady.js,
 // phrasing.js) and the shipped model, and reports:
 //
 //   - accuracy on finished drawings, upright and tilted / stretched / mirrored;
@@ -17,8 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import ort from 'onnxruntime-node';
-
+import { createNet } from '../docs/net.js';
 import { headline } from '../docs/phrasing.js';
 import { softmax, strokesToInput } from '../docs/preprocess.js';
 import { createSteadyGuess } from '../docs/steady.js';
@@ -36,15 +35,12 @@ const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'));
 const info = await readJson(path.join(options['model-dir'], 'model.json'));
 const { labels } = info;
 const drawings = await readJson(options.strokes);
-const session = await ort.InferenceSession.create(path.join(options['model-dir'], info.file));
+const weights = await readFile(path.join(options['model-dir'], info.file));
+const net = createNet(info, weights.buffer.slice(weights.byteOffset, weights.byteOffset + weights.byteLength));
 const temperature = info.temperature ?? 1;
 const otherIndex = info.other_label ? labels.indexOf(info.other_label) : -1;
 
-async function probabilities(strokes) {
-  const input = strokesToInput(strokes);
-  const result = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 1, 28, 28]) });
-  return softmax(result[session.outputNames[0]].data, temperature);
-}
+const probabilities = (strokes) => softmax(net.run(strokesToInput(strokes)), temperature);
 
 const argmax = (values) => values.reduce((best, value, i) => (value > values[best] ? i : best), 0);
 const percent = (count, total) => +((100 * count) / total).toFixed(1);
@@ -88,7 +84,7 @@ for (const [variant, transforms] of Object.entries(variants)) {
           const points = xs.map((x, i) => transform(x, ys[i]));
           return [points.map((p) => p[0]), points.map((p) => p[1])];
         });
-        const top = argmax(await probabilities(moved));
+        const top = argmax(probabilities(moved));
         if (top === labels.indexOf(name)) right += 1;
         if (variant === 'as drawn' && top === otherIndex) sentToOther += 1;
       }
@@ -132,7 +128,7 @@ for (const name of known) {
         if (now <= ts.at(-1)) penDown = true;
       }
       if (points !== shown) {
-        raw = await probabilities(visible);
+        raw = probabilities(visible);
         shown = points;
       }
       frames.push({ now, raw, penDown });
@@ -175,7 +171,7 @@ for (const name of known) {
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const report = {
   drawings: total,
-  model: { precision: info.precision, size_bytes: info.size_bytes, temperature, other_label: info.other_label ?? null },
+  model: { weights: info.weights, size_bytes: info.size_bytes, temperature, other_label: info.other_label ?? null },
   finished_drawings_top1_percent: finished,
   finished_drawings_top1_percent_ci95: finishedInterval,
   finished_drawings_called_something_else_percent: otherIndex < 0 ? null : percent(sentToOther, total),

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title>Doodle Classifier — a neural net that guesses your drawing, in your browser</title>
   <meta name="description" content="Draw a doodle and a small neural network running entirely in your browser guesses what it is, live.">
   <meta name="theme-color" content="#f6f2ea" media="(prefers-color-scheme: light)">
@@ -23,13 +23,11 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
 
-  <!-- The WebAssembly runtime is by far the largest download, so preload.js
-       starts it before the scripts that use it have arrived (on a first
-       visit; later ones have a copy, see sw.js). ONNX Runtime Web is served
-       from this site (vendor/, copied by `npm run vendor`), so the page loads
-       nothing from any other host. -->
-  <script async src="preload.js"></script>
-  <link rel="modulepreload" href="vendor/onnxruntime-web/ort-wasm-simd-threaded.mjs">
+  <!-- app.js imports these; naming them here lets the browser fetch them all
+       at once rather than as it discovers them. Everything the page loads
+       comes from this site. -->
+  <link rel="modulepreload" href="engine.js">
+  <link rel="modulepreload" href="net.js">
   <link rel="modulepreload" href="preprocess.js">
   <link rel="modulepreload" href="phrasing.js">
   <link rel="modulepreload" href="steady.js">
@@ -83,15 +81,14 @@
     <footer class="about">
       <p>
         Trained on Google’s <a href="https://github.com/googlecreativelab/quickdraw-dataset">Quick, Draw! dataset</a>
-        (CC BY 4.0). The model is a 175k-parameter CNN run with
-        <a href="https://onnxruntime.ai/docs/tutorials/web/">ONNX Runtime Web</a>; your drawing never leaves this page.
+        (CC BY 4.0). The model is a 175k-parameter CNN computed by this page’s own JavaScript, with no
+        machine-learning library; your drawing never leaves this page.
         <a href="https://github.com/ftrout/doodle-classifier">Source on GitHub</a>.
         <a href="https://youtu.be/AOCCOJv2NfI">Video tutorial</a>.
       </p>
     </footer>
   </main>
 
-  <script id="ort-runtime" src="vendor/onnxruntime-web/ort.wasm.min.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
