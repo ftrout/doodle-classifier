@@ -42,6 +42,13 @@ function article(name) {
   return /^([aeiou]|hour)/i.test(name) ? 'an' : 'a';
 }
 
+/** What the challenge asks for: "Draw a cat", "Draw scissors", "Draw The Eiffel Tower". */
+export function request(name) {
+  const key = name.toLowerCase();
+  const bare = PLURAL.has(key) || UNCOUNTABLE.has(key) || key.startsWith('the ');
+  return bare ? `Draw ${name}` : `Draw ${article(name)} ${name}`;
+}
+
 /**
  * Text to put before and after the label for a guess with the given probability.
  * The label itself is rendered separately so the page can highlight it.

@@ -222,6 +222,7 @@ h1 {
 
 .canvas-wrap {
   position: relative;
+  container-type: inline-size; /* what is laid over the pad is sized from it */
   width: min(100%, var(--pad-size));
   margin: 0 auto;
   aspect-ratio: 1;
@@ -269,9 +270,38 @@ h1 {
 
 .buttons { display: flex; gap: 8px; }
 
-/* When the pad is small there is no room for the caption beside the buttons. */
-@container (max-width: 300px) {
+/* Stroke icons, drawn in the text colour. Shown where a name has no room. */
+.icon {
+  display: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Three buttons and the model's view share the pad's width. As it narrows,
+   first the caption goes, then the buttons' names make way for their icons
+   (the names stay for screen readers). */
+@container (max-width: 440px) {
   .model-view figcaption { display: none; }
+}
+
+@container (max-width: 340px) {
+  .buttons { gap: 6px; }
+  .buttons button { display: grid; place-items: center; width: 44px; padding: 0; }
+  .buttons .icon { display: block; }
+  .buttons .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 button {
@@ -281,7 +311,7 @@ button {
   background: var(--surface);
   border: 2px solid var(--line);
   border-radius: 999px;
-  padding: 6px 18px;
+  padding: 6px 16px;
   min-height: 44px; /* comfortable touch target */
   touch-action: manipulation; /* quick taps on Undo must not zoom the page */
   cursor: pointer;
@@ -307,14 +337,125 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
 
 .model-view figcaption { order: -1; text-align: right; }
 
-#preview {
+/* The model's view is a button: pressing it shows the picture large. */
+.see {
   flex: none;
   width: 44px;
   height: 44px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #000;
+  border-width: 1px;
+  border-radius: 8px;
+}
+
+#preview, #preview-big {
+  display: block;
+  width: 100%;
+  height: 100%;
   image-rendering: pixelated;
   background: #000;
-  border-radius: 8px;
-  border: 1px solid var(--line);
+}
+
+/* A popover: the browser shows it above the page, centred, and closes it on
+   a press anywhere else or on Escape. No display here, or it would never hide. */
+.model-big {
+  width: min(300px, calc(100vw - 32px));
+  padding: 16px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 18px 50px -20px rgb(0 0 0 / 0.5);
+}
+
+.model-big::backdrop { background: rgb(0 0 0 / 0.35); }
+.model-big canvas { height: auto; aspect-ratio: 1; border-radius: 8px; }
+.model-big p { margin: 12px 0 0; color: var(--muted); font-size: 0.9rem; }
+
+/* A browser without popovers would show it as part of the page. */
+@supports not selector(:popover-open) {
+  .model-big { display: none; }
+}
+
+/* On the pad: an example to watch while it is empty, and the challenge. */
+
+.example {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  width: fit-content;
+  margin: 0 auto;
+  min-height: 36px;
+  padding: 4px 14px;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.example[hidden], .task[hidden], .task [hidden] { display: none; }
+
+.task {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  flex-wrap: wrap; /* on a pad too small for one row, the clock goes under the words */
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  line-height: 22px;
+  pointer-events: none; /* the pen draws through it, except on its buttons */
+}
+
+.task-text, .task-clock {
+  margin: 0;
+  padding: 4px 12px;
+  border: 1px solid transparent; /* an edge when colours are forced */
+  border-radius: 999px;
+}
+
+.task-text {
+  margin-right: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bg);
+  background: var(--ink);
+  font-weight: 650;
+}
+
+.task.won .task-text { color: var(--on-accent); background: var(--accent); }
+
+.task-clock {
+  background: var(--surface);
+  border-color: var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.task button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-width: 1px;
+  font-size: inherit;
+  pointer-events: auto;
+}
+
+#task-stop { width: 32px; padding: 0; }
+#task-stop .icon { display: block; width: 14px; height: 14px; }
+
+/* On the smallest pads the longest thing to draw would not fit beside the clock. */
+@container (max-width: 300px) {
+  .task { gap: 4px; font-size: 0.78rem; }
+  .task-text, .task-clock { padding: 3px 9px; }
+  .task button { min-height: 30px; }
+  #task-stop { width: 30px; }
 }
 
 /* Predictions ------------------------------------------------------------ */
@@ -336,7 +477,21 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
   min-height: 124px;
 }
 
-.bars[hidden] { display: none; }
+.bars[hidden], .empty[hidden] { display: none; }
+
+/* Before there is a drawing: a line on what will be here, in the same space. */
+.empty {
+  min-height: 124px;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+.empty p { margin: 0; max-width: 36ch; }
+.empty button[hidden] { display: none; }
 
 .bar-row {
   display: grid;
@@ -373,6 +528,11 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
 
 .bar-row:first-child .bar-fill { background: var(--accent); }
 
+/* "something else" is not one of the things: it is told apart, and never the
+   accent colour, even when it leads. */
+.bar-row.other .bar-label { color: var(--muted); font-style: italic; font-weight: 400; }
+.bar-row.other .bar-fill { background: var(--bar); }
+
 .bar-value {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -393,12 +553,23 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
 
 /* Vocabulary + footer ---------------------------------------------------- */
 
-h2 {
-  margin: 0 0 10px;
-  font-size: 1rem;
+.vocab-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 12px;
+  margin-bottom: 10px;
   color: var(--muted);
+}
+
+h2 {
+  margin: 0;
+  font-size: 1rem;
   font-weight: 650;
 }
+
+.vocab-head p { margin: 0; font-size: 0.86rem; }
 
 .chips {
   list-style: none;
@@ -409,20 +580,29 @@ h2 {
   gap: 6px;
 }
 
-.chips li {
-  padding: 4px 11px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
+/* Each thing is a button: pressing it starts a challenge to draw it. */
+.chips button {
+  display: block;
+  min-height: 0;
+  padding: 5px 12px;
+  border-width: 1px;
   font-size: 0.86rem;
+  font-weight: 400;
+  line-height: 20px;
   transition: background-color 0.2s, color 0.2s, border-color 0.2s;
 }
 
-.chips li.top {
+/* The model's guess right now. */
+.chips button.top {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
 }
+
+/* The thing the challenge asks for, and the things drawn in one. */
+.chips button.target { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chips button.target:focus-visible { outline-width: 4px; }
+.chips button.done::before { content: "✓ "; }
 
 .about {
   color: var(--muted);
@@ -442,7 +622,7 @@ a { color: inherit; text-decoration-color: var(--accent); text-underline-offset:
   .bar-track { border: 1px solid CanvasText; }
   .bar-fill, .loading::before { forced-color-adjust: none; background: CanvasText; }
   .bar-row:first-child .bar-fill { background: Highlight; }
-  .chips li.top {
+  .chips button.top {
     forced-color-adjust: none;
     background: Highlight;
     border-color: Highlight;
@@ -451,6 +631,6 @@ a { color: inherit; text-decoration-color: var(--accent); text-underline-offset:
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bar-fill, .hint, .chips li, button { transition: none; }
+  .bar-fill, .hint, button { transition: none; }
   .loading::before { animation: none; width: 100%; opacity: 0.5; }
 }

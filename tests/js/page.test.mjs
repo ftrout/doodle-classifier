@@ -22,7 +22,17 @@ for (const name of files) {
   if (/\.(html|js|css)$/.test(name)) sources.set(name, await readFile(path.join(docs, name), 'utf8'));
 }
 const PAGES = ['index.html', 'selftest.html'];
-const SCRIPTS = ['app.js', 'engine.js', 'net.js', 'worker.js', 'preprocess.js', 'steady.js', 'phrasing.js', 'sw.js'];
+const SCRIPTS = [
+  'app.js',
+  'challenge.js',
+  'engine.js',
+  'net.js',
+  'worker.js',
+  'preprocess.js',
+  'steady.js',
+  'phrasing.js',
+  'sw.js',
+];
 
 const tags = (html, name) => [...html.matchAll(new RegExp(`<${name}\\b[^>]*>`, 'g'))].map((m) => m[0]);
 const attribute = (tag, name) => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
@@ -74,7 +84,17 @@ test('every file a page or script names is in docs/', () => {
 
 test('the site ships no runtime: hand-written scripts and one weight file, nothing compiled', () => {
   const kinds = new Set(files.map((name) => path.extname(name)).filter(Boolean)); // folders and .nojekyll have none
-  assert.deepEqual([...kinds].sort(), ['.bin', '.css', '.html', '.jpg', '.js', '.json', '.png', '.svg']);
+  assert.deepEqual([...kinds].sort(), [
+    '.bin',
+    '.css',
+    '.html',
+    '.jpg',
+    '.js',
+    '.json',
+    '.png',
+    '.svg',
+    '.webmanifest',
+  ]);
   assert.equal(files.filter((name) => name.endsWith('.bin')).length, 1, 'one weight file');
   let bytes = 0;
   for (const [name, text] of sources) {
@@ -128,10 +148,29 @@ test('the list of things in index.html is the model’s', async () => {
   const manifest = JSON.parse(await readFile(path.join(docs, 'model', 'model.json'), 'utf8'));
   const html = sources.get('index.html');
   const list = html.match(/<ul id="labels"[^>]*>([\s\S]*?)<\/ul>/)[1];
-  const listed = [...list.matchAll(/<li>([^<]*)<\/li>/g)].map((m) => m[1]);
+  const listed = [...list.matchAll(/<li><button type="button">([^<]*)<\/button><\/li>/g)].map((m) => m[1]);
   assert.deepEqual(
     listed,
     manifest.labels.filter((name) => name !== manifest.other_label),
   );
   assert.match(html, new RegExp(`<h2 id="vocab-title">It knows ${listed.length} things</h2>`));
+});
+
+test('the page can be installed: its manifest names icons that are there', async () => {
+  const link = tags(sources.get('index.html'), 'link').find((tag) => attribute(tag, 'rel') === 'manifest');
+  assert.ok(link, 'index.html links a manifest');
+  const manifest = JSON.parse(await readFile(path.join(docs, attribute(link, 'href')), 'utf8'));
+  assert.equal(manifest.display, 'standalone');
+  // Relative, so that the app opens where the page is served, under any path.
+  assert.equal(manifest.start_url, '.');
+  assert.equal(manifest.scope, '.');
+  const sizes = new Set();
+  for (const icon of manifest.icons) {
+    assert.ok(files.includes(icon.src), `${icon.src} is not in docs/`);
+    const png = await readFile(path.join(docs, icon.src));
+    // A PNG states its width and height in bytes 16 to 23.
+    assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, icon.sizes, icon.src);
+    sizes.add(`${icon.sizes} ${icon.purpose ?? 'any'}`);
+  }
+  for (const needed of ['192x192 any', '512x512 any', '512x512 maskable']) assert.ok(sizes.has(needed), needed);
 });

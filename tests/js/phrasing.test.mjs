@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { headline } from '../../docs/phrasing.js';
+import { headline, request } from '../../docs/phrasing.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const lines = async (name) => (await readFile(path.join(root, name), 'utf8')).split(/\r?\n/).filter(Boolean);
@@ -122,4 +122,19 @@ test('a guess is only stated as fact at 80% or more', () => {
   assert.equal(sentence('cat', 0.79), 'Maybe a cat?');
   assert.equal(sentence('cat', 0.3), 'Maybe a cat?');
   assert.equal(sentence('cat', 0.29), 'Hmm… cat?');
+});
+
+test('the challenge asks for a thing with the same grammar', () => {
+  assert.equal(request('cat'), 'Draw a cat');
+  assert.equal(request('ice cream'), 'Draw an ice cream');
+  assert.equal(request('scissors'), 'Draw scissors');
+  assert.equal(request('lightning'), 'Draw lightning');
+  assert.equal(request('The Eiffel Tower'), 'Draw The Eiffel Tower');
+  for (const name of allCategories) {
+    // The article, or its absence, is the one the headline uses for the same thing.
+    const stated = sentence(name, 0.9)
+      .replace(/^(That’s|Those are) /, '')
+      .replace(/!$/, '');
+    assert.equal(request(name), `Draw ${stated}`);
+  }
 });

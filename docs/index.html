@@ -22,10 +22,13 @@
 
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <!-- Lets a phone or computer install the demo as an app; it already works offline. -->
+  <link rel="manifest" href="manifest.webmanifest">
 
   <!-- app.js imports these; naming them here lets the browser fetch them all
        at once rather than as it discovers them. Everything the page loads
        comes from this site. -->
+  <link rel="modulepreload" href="challenge.js">
   <link rel="modulepreload" href="engine.js">
   <link rel="modulepreload" href="net.js">
   <link rel="modulepreload" href="preprocess.js">
@@ -53,21 +56,54 @@
       <div class="canvas-wrap">
         <canvas id="pad" role="img" aria-label="Drawing canvas. Draw with a mouse, finger or pen."></canvas>
         <p id="hint" class="hint">Draw here</p>
+        <button id="example" type="button" class="example" hidden>Watch an example</button>
+        <!-- The challenge: what to draw, the time left, and the way out. -->
+        <div id="task" class="task" hidden>
+          <p id="task-text" class="task-text"></p>
+          <span id="task-clock" class="task-clock" role="timer" aria-label="Time left"></span>
+          <button id="task-next" type="button" hidden>Next</button>
+          <button id="task-stop" type="button" aria-label="End the challenge">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
       </div>
       <div class="controls">
+        <!-- Where the pad is small, the buttons show their icons in place of their names. -->
         <div class="buttons">
-          <button id="undo" type="button" aria-disabled="true" title="Undo the last stroke (Ctrl+Z or ⌘Z)">Undo</button>
-          <button id="clear" type="button" aria-disabled="true">Clear</button>
+          <button id="undo" type="button" aria-disabled="true" title="Undo the last stroke (Ctrl+Z or ⌘Z)">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3"/></svg>
+            <span class="label">Undo</span>
+          </button>
+          <button id="redo" type="button" aria-disabled="true" title="Put the stroke back (Ctrl+Shift+Z or ⇧⌘Z)">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5M20 10H10a5 5 0 0 0 0 10h3"/></svg>
+            <span class="label">Redo</span>
+          </button>
+          <button id="clear" type="button" aria-disabled="true">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 7V4h4v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/></svg>
+            <span class="label">Clear</span>
+          </button>
         </div>
-        <figure class="model-view" title="The 28×28 image the network receives">
-          <canvas id="preview" width="28" height="28" aria-hidden="true"></canvas>
+        <figure class="model-view">
+          <button id="see" type="button" class="see" popovertarget="model-big" aria-label="What the model sees. Show it larger.">
+            <canvas id="preview" width="28" height="28" aria-hidden="true"></canvas>
+          </button>
           <figcaption>What the model sees</figcaption>
         </figure>
+      </div>
+      <div id="model-big" class="model-big" popover>
+        <canvas id="preview-big" width="28" height="28" aria-hidden="true"></canvas>
+        <p>This is all the model sees of your drawing: 28 by 28 pixels, with the drawing moved to the middle
+          and scaled to fill them, like the doodles it learned from.</p>
       </div>
     </section>
 
     <section class="results" aria-label="Predictions">
-      <ol id="bars" class="bars">
+      <!-- Shown until there is a drawing to guess at; the bars then take its place. -->
+      <div id="empty" class="empty">
+        <p id="empty-note">The model’s five best guesses show up here as you draw.</p>
+        <button id="challenge" type="button" aria-disabled="true">Challenge me</button>
+      </div>
+      <ol id="bars" class="bars" hidden>
         <!-- five rows are created by app.js -->
       </ol>
       <p id="status" class="status" role="status"></p>
@@ -75,40 +111,43 @@
     </section>
 
     <section class="vocab" aria-label="Things the model knows">
-      <h2 id="vocab-title">It knows 30 things</h2>
+      <div class="vocab-head">
+        <h2 id="vocab-title">It knows 30 things</h2>
+        <p id="vocab-note">Pick one for a challenge.</p>
+      </div>
       <!-- The same names as model/model.json, here so that the list is on the page
            from the first paint (tests/js/page.test.mjs compares the two). -->
-      <ul id="labels" class="chips">
-        <li>cat</li>
-        <li>fish</li>
-        <li>bird</li>
-        <li>butterfly</li>
-        <li>octopus</li>
-        <li>snail</li>
-        <li>tree</li>
-        <li>flower</li>
-        <li>mushroom</li>
-        <li>sun</li>
-        <li>moon</li>
-        <li>star</li>
-        <li>cloud</li>
-        <li>lightning</li>
-        <li>apple</li>
-        <li>pizza</li>
-        <li>ice cream</li>
-        <li>car</li>
-        <li>bicycle</li>
-        <li>airplane</li>
-        <li>sailboat</li>
-        <li>house</li>
-        <li>umbrella</li>
-        <li>eyeglasses</li>
-        <li>key</li>
-        <li>scissors</li>
-        <li>guitar</li>
-        <li>light bulb</li>
-        <li>envelope</li>
-        <li>crown</li>
+      <ul id="labels" class="chips" aria-describedby="vocab-note">
+        <li><button type="button">cat</button></li>
+        <li><button type="button">fish</button></li>
+        <li><button type="button">bird</button></li>
+        <li><button type="button">butterfly</button></li>
+        <li><button type="button">octopus</button></li>
+        <li><button type="button">snail</button></li>
+        <li><button type="button">tree</button></li>
+        <li><button type="button">flower</button></li>
+        <li><button type="button">mushroom</button></li>
+        <li><button type="button">sun</button></li>
+        <li><button type="button">moon</button></li>
+        <li><button type="button">star</button></li>
+        <li><button type="button">cloud</button></li>
+        <li><button type="button">lightning</button></li>
+        <li><button type="button">apple</button></li>
+        <li><button type="button">pizza</button></li>
+        <li><button type="button">ice cream</button></li>
+        <li><button type="button">car</button></li>
+        <li><button type="button">bicycle</button></li>
+        <li><button type="button">airplane</button></li>
+        <li><button type="button">sailboat</button></li>
+        <li><button type="button">house</button></li>
+        <li><button type="button">umbrella</button></li>
+        <li><button type="button">eyeglasses</button></li>
+        <li><button type="button">key</button></li>
+        <li><button type="button">scissors</button></li>
+        <li><button type="button">guitar</button></li>
+        <li><button type="button">light bulb</button></li>
+        <li><button type="button">envelope</button></li>
+        <li><button type="button">crown</button></li>
       </ul>
     </section>
 
