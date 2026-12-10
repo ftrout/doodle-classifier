@@ -68,6 +68,15 @@ test('no page or script refers to another host', () => {
   }
 });
 
+test('every runtime file a script names is one of the vendored files', () => {
+  for (const [name, text] of sources) {
+    for (const [, file] of text.matchAll(/vendor\/onnxruntime-web\/([\w.-]+\.\w+)/g)) {
+      assert.ok(RUNTIME_FILES.includes(file), `${name} names ${file}, which is not vendored`);
+    }
+  }
+  assert.match(sources.get('preload.js'), /vendor\/onnxruntime-web\/[\w.-]+\.wasm/, 'preload.js preloads the runtime');
+});
+
 for (const page of PAGES) {
   const html = sources.get(page);
 

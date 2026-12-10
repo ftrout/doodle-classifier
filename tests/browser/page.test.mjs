@@ -159,6 +159,15 @@ test('a drawing made with the pointer is recognized, announced, and can be undon
     if (time < pauseEnds) assert.match(text, /…$/, `stated "${text}" ${Math.round(time)} ms after an undo`);
   }
 
+  // The runtime was downloaded once, by the preload that preload.js starts on a first visit.
+  const runtime = await page.evaluate(() =>
+    performance
+      .getEntriesByType('resource')
+      .filter((entry) => entry.name.endsWith('.wasm'))
+      .map((entry) => entry.initiatorType),
+  );
+  assert.deepEqual(runtime, ['link']);
+
   await page.click('#clear');
   await page.waitForFunction(() => document.getElementById('guess').textContent === 'Draw something…');
   assert.equal(await page.textContent('#announce'), 'Drawing cleared.');
