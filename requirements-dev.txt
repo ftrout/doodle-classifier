@@ -1,2 +1,2 @@
 # Development tools; not needed to train or export.
-ruff==0.17.6
+ruff==0.17.7
