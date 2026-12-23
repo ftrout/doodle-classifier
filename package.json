@@ -18,7 +18,7 @@
     "icons": "node tools/icons.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
-    "playwright": "1.65.2"
+    "@biomejs/biome": "2.6.11",
+    "playwright": "1.66.0"
   }
 }
