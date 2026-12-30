@@ -1,4 +1,4 @@
 # Python >= 3.11 (developed on 3.12)
-torch==2.15.0
+torch==2.16.0
 numpy==2.5.5
 matplotlib==3.11.2
